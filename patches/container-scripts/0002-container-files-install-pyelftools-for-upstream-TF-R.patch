@@ -1,0 +1,44 @@
+From e2a604ecec2a5ee093970e9951e6f26a63a5ba33 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 2 Dec 2026 12:54:05 +0100
+Subject: [PATCH 2/2] container-files: install pyelftools for upstream TF-RMM
+
+Upstream TF-RMM builds its EL0 apps into binaries with
+app/gen_app_bin.py, which needs pyelftools 0.32 or later (TF-RMM
+requirements.txt). Ubuntu jammy packages 0.27, so install it with pip.
+---
+ container-files/rd-infra-amd64 | 3 +++
+ container-files/rd-infra-arm64 | 3 +++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/container-files/rd-infra-amd64 b/container-files/rd-infra-amd64
+index b87a82f..5859121 100644
+--- a/container-files/rd-infra-amd64
++++ b/container-files/rd-infra-amd64
+@@ -112,6 +112,9 @@ RUN apt-get update -q=2 \
+ # Install poetry(tf-a documentation requirement)
+ RUN pip3 install --no-cache-dir poetry
+ 
++# pyelftools: TF-RMM app/gen_app_bin.py (requirements.txt)
++RUN pip3 install --no-cache-dir "pyelftools>=0.32"
++
+ # Install repo tool
+ RUN curl https://storage.googleapis.com/git-repo-downloads/repo > /usr/bin/repo \
+     && chmod a+x /usr/bin/repo
+diff --git a/container-files/rd-infra-arm64 b/container-files/rd-infra-arm64
+index 4d31201..36addb8 100644
+--- a/container-files/rd-infra-arm64
++++ b/container-files/rd-infra-arm64
+@@ -115,6 +115,9 @@ RUN apt-get update -q=2 \
+ # Install poetry(tf-a documentation requirement)
+ RUN pip3 install --no-cache-dir poetry
+ 
++# pyelftools: TF-RMM app/gen_app_bin.py (requirements.txt)
++RUN pip3 install --no-cache-dir "pyelftools>=0.32"
++
+ # Install repo tool
+ RUN curl https://storage.googleapis.com/git-repo-downloads/repo > /usr/bin/repo \
+     && chmod a+x /usr/bin/repo
+-- 
+2.55.0
+

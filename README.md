@@ -186,7 +186,7 @@ rmm               upstream 2daea41fca407d18a9e56e8e64482c1912972504 (no patches)
 tf-a-tests        upstream 272b8ce49111b6e7ac730faff726d2d057db4617 + patches/tf-a-tests/ (3 patches)
 edk2-platforms    RD-INFRA-2025.07.03 + patches/edk2-platforms/    (4 patches)
 build-scripts     RD-INFRA-2025.07.03 + patches/build-scripts/     (4 patches)
-container-scripts RD-INFRA-2024.12.20 + patches/container-scripts/ (1 patch)
+container-scripts RD-INFRA-2024.12.20 + patches/container-scripts/ (2 patches)
 ```
 
 tf-a is upstream TF-A (`git.trustedfirmware.org/TF-A/trusted-firmware-a`,
@@ -213,8 +213,9 @@ retry while the RSE signs it. build-scripts patch 0003 adapts the scripts to
 upstream TF-A (output paths, tool paths, mbedTLS from TF-A's
 `contrib/mbed-tls`), and 0004 to upstream TF-RMM and tf-a-tests (no
 `RMM_V1_COMPAT`, upstream TF-A option names for the tf-a-tests build,
-`PLAT_TFTF_TESTS`) and adds the EK CA. The container-scripts patch clones
-dtc over HTTPS (`git://git.kernel.org` is often blocked).
+`PLAT_TFTF_TESTS`) and adds the EK CA. The container-scripts patches clone
+dtc over HTTPS (`git://git.kernel.org` is often blocked) and install
+`pyelftools`, which upstream TF-RMM needs to build its EL0 apps.
 
 The patch series are `git format-patch` output on top of the revisions the
 RD-V3 DRTM manifest pins. In a repo checkout that also has `drtm-poc` and
