@@ -1,7 +1,7 @@
 From 6febe32bb90784392cfb07d6414e846788aa8c40 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Tue, 1 Dec 2026 17:17:06 +0100
-Subject: [PATCH 30/30] feat(tpm): provision an EK certificate in the EL3 fTPM
+Subject: [PATCH 30/31] feat(tpm): provision an EK certificate in the EL3 fTPM
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit

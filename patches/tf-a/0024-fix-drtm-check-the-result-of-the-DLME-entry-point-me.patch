@@ -1,7 +1,7 @@
 From 7d18c00bbb97e9c41b1b6b1c6d0468594234d675 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Iwanicki?= <michal.iwanicki@3mdeb.com>
 Date: Wed, 28 Oct 2026 15:14:43 +0100
-Subject: [PATCH 24/30] fix(drtm): check the result of the DLME entry point
+Subject: [PATCH 24/31] fix(drtm): check the result of the DLME entry point
  measurement
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

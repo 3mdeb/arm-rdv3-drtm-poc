@@ -1,0 +1,63 @@
+From dfd3d4eea6e68554a6e1449464f8fe00f83a05f8 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 2 Dec 2026 13:11:38 +0100
+Subject: [PATCH 31/31] fix(rdv3): provide memory for the RMM_RESERVE_MEMORY
+ SMC
+
+TF-RMM allocates its per-CPU regions with the RMM_RESERVE_MEMORY SMC
+early in its boot. RD-V3 had no plat_rmmd_reserve_memory(), so the weak
+default returned no memory, and the RMM failed to boot with
+E_RMM_BOOT_NO_MEM (-8) before its console was set up:
+
+  ERROR:   RMM init failed: -8
+
+Use the common Arm carveout, as FVP does: the top of the realm region,
+above the RMM image. Define the RMM payload size as the RMM_MAX_SIZE of
+the TF-RMM RD-V3 configurations (36MB), which leaves 2044KB of the realm
+region for the reservations.
+---
+ .../common/include/nrd3/nrd_plat_arm_def3.h            | 10 ++++++++++
+ plat/arm/board/neoverse_rd/platform/rdv3/platform.mk   |  6 ++++++
+ 2 files changed, 16 insertions(+)
+
+diff --git a/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_plat_arm_def3.h b/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_plat_arm_def3.h
+index 774cec50d..e52b383a7 100644
+--- a/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_plat_arm_def3.h
++++ b/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_plat_arm_def3.h
+@@ -751,6 +751,16 @@
+ #define RMM_SHARED_BASE			(ARM_EL3_RMM_SHARED_BASE)
+ #define RMM_SHARED_SIZE			(ARM_EL3_RMM_SHARED_SIZE)
+ 
++/*
++ * The RMM image, including its zero-initialised data, takes up to
++ * PLAT_ARM_RMM_PAYLOAD_SIZE from RMM_BASE (RMM_MAX_SIZE of the TF-RMM
++ * rdv3_defcfg and rdv3r1_defcfg). The rest of the realm region, up to
++ * RMM_LIMIT, is the carveout for the RMM_RESERVE_MEMORY SMC, which the RMM
++ * uses for its per-CPU regions.
++ */
++#define PLAT_ARM_RMM_PAYLOAD_SIZE	UL(0x02400000)	/* 36MB */
++#define RMM_PAYLOAD_LIMIT		(RMM_BASE + PLAT_ARM_RMM_PAYLOAD_SIZE)
++
+ /*******************************************************************************
+  * S-EL2 SPMC region defines.
+  ******************************************************************************/
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk b/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
+index dc1fc3982..02fb24456 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
+@@ -176,6 +176,12 @@ ifeq (${NRD_PLATFORM_VARIANT}, 2)
+ BL31_SOURCES	+=	drivers/arm/gic/v3/gic600_multichip.c
+ endif
+ 
++# Memory for the RMM_RESERVE_MEMORY SMC (the RMM per-CPU regions), between
++# RMM_PAYLOAD_LIMIT and RMM_LIMIT
++ifeq (${ENABLE_RMM},1)
++BL31_SOURCES	+=	plat/arm/common/plat_rmm_mem_carveout.c
++endif
++
+ ifneq ($(filter-out 0 1,$(strip $(PLATFORM_NODE_COUNT))),)
+ BL31_SOURCES	+=	${RDV3_BASE}/rdv3_per_cpu.S
+ endif
+-- 
+2.55.0
+

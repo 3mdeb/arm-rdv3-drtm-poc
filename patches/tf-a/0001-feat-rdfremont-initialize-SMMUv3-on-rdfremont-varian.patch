@@ -1,7 +1,7 @@
 From 3331df062db645624ad6512678c557623e5d3385 Mon Sep 17 00:00:00 2001
 From: Rohit Mathew <Rohit.Mathew@arm.com>
 Date: Mon, 18 Dec 2023 21:51:43 +0000
-Subject: [PATCH 01/30] feat(rdfremont): initialize SMMUv3 on rdfremont
+Subject: [PATCH 01/31] feat(rdfremont): initialize SMMUv3 on rdfremont
  variants
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
