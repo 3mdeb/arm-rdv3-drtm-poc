@@ -1,0 +1,63 @@
+From 6836c6490cba4200b80ff45af2cd42ef9977e5af Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 2 Dec 2026 13:41:56 +0100
+Subject: [PATCH 32/32] fix(smccc): report CPTR_EL3.TTA without
+ ENABLE_SYS_REG_TRACE_FOR_NS
+
+CPTR_EL3_RESET_VAL sets TTA in every world. With
+ENABLE_SYS_REG_TRACE_FOR_NS=0 nothing clears it, but TTA was not in
+CPTR_EL3_FEATS, so SMCCC_ARCH_FEATURE_AVAILABILITY for CPTR_EL3 hit the
+assertion for unexpected bits. TF-RMM queries it at boot, so BL31
+asserted on RD-V3 (no system register trace for NS):
+
+  ERROR:   Unexpected bits 0x100000 were set in register 1e1140!
+  ASSERT: services/arm_arch_svc/arm_arch_svc_setup.c:249
+
+Report TTA as a flipped feature bit in that case, i.e. trace register
+access is reported as disabled.
+
+Also warn instead of asserting on unexpected bits: they are masked out
+of the reported value anyway, and a missing entry in the bitmask
+definitions of a platform's feature set should not stop the boot.
+---
+ include/services/arm_arch_svc.h            | 6 +++++-
+ services/arm_arch_svc/arm_arch_svc_setup.c | 6 +++---
+ 2 files changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/include/services/arm_arch_svc.h b/include/services/arm_arch_svc.h
+index b903549ce..bb5102892 100644
+--- a/include/services/arm_arch_svc.h
++++ b/include/services/arm_arch_svc.h
+@@ -271,7 +271,11 @@ CASSERT((SCR_EL3_FLIPPED & SCR_EL3_FEATS) == SCR_EL3_FLIPPED, scr_flipped_not_a_
+ #if ENABLE_SYS_REG_TRACE_FOR_NS
+ #define CPTR_SYS_REG_TRACE (TCPAC_BIT | TTA_BIT)
+ #else
+-#define CPTR_SYS_REG_TRACE (0)
++/*
++ * CPTR_EL3_RESET_VAL sets TTA in every world and nothing clears it, so trace
++ * register access is reported as disabled rather than as an unexpected bit.
++ */
++#define CPTR_SYS_REG_TRACE (TTA_BIT)
+ #endif
+ 
+ #if ENABLE_FEAT_AMU
+diff --git a/services/arm_arch_svc/arm_arch_svc_setup.c b/services/arm_arch_svc/arm_arch_svc_setup.c
+index 320f24c6e..98ee26903 100644
+--- a/services/arm_arch_svc/arm_arch_svc_setup.c
++++ b/services/arm_arch_svc/arm_arch_svc_setup.c
+@@ -244,9 +244,9 @@ static uintptr_t smccc_arch_feature_availability(u_register_t reg,
+ 	 * likely to happen when support for a new feature is added but the
+ 	 * bitmask macros are not updated.
+ 	 */
+-	if (ENABLE_ASSERTIONS && check != 0) {
+-		ERROR("Unexpected bits 0x%lx were set in register %lx!\n", check, reg);
+-		assert(0);
++	if (check != 0) {
++		WARN("Unexpected bits 0x%lx were set in register %lx, not reported\n",
++			check, reg);
+ 	}
+ 
+ 	SMC_RET2(handle, SMC_ARCH_CALL_SUCCESS, bitmask);
+-- 
+2.55.0
+

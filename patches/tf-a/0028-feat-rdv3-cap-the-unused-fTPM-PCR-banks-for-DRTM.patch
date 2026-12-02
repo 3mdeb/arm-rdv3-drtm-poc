@@ -1,7 +1,7 @@
 From 86e88d14c20d9c81b7e21b0ee963229094aa6429 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Iwanicki?= <michal.iwanicki@3mdeb.com>
 Date: Wed, 28 Oct 2026 15:18:32 +0100
-Subject: [PATCH 28/31] feat(rdv3): cap the unused fTPM PCR banks for DRTM
+Subject: [PATCH 28/32] feat(rdv3): cap the unused fTPM PCR banks for DRTM
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit

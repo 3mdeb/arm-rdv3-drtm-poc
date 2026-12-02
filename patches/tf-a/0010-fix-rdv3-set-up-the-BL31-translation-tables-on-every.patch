@@ -1,7 +1,7 @@
 From 8b71b864d36fab334935a5bf974861243050ba62 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Iwanicki?= <michal.iwanicki@3mdeb.com>
 Date: Fri, 23 Oct 2026 14:15:57 +0200
-Subject: [PATCH 10/31] fix(rdv3): set up the BL31 translation tables on every
+Subject: [PATCH 10/32] fix(rdv3): set up the BL31 translation tables on every
  variant
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

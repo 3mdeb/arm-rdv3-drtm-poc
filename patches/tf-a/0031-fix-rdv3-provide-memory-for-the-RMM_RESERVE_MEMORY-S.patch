@@ -1,7 +1,7 @@
 From dfd3d4eea6e68554a6e1449464f8fe00f83a05f8 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 2 Dec 2026 13:11:38 +0100
-Subject: [PATCH 31/31] fix(rdv3): provide memory for the RMM_RESERVE_MEMORY
+Subject: [PATCH 31/32] fix(rdv3): provide memory for the RMM_RESERVE_MEMORY
  SMC
 
 TF-RMM allocates its per-CPU regions with the RMM_RESERVE_MEMORY SMC
