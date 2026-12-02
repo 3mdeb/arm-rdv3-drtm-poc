@@ -1,7 +1,7 @@
 From f24512afa75a6c71626d35a238243fd9215c2d12 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Tue, 1 Dec 2026 17:07:00 +0100
-Subject: [PATCH 29/32] fix(rdv3): enable FIRME attestation with RMM
+Subject: [PATCH 29/33] fix(rdv3): enable FIRME attestation with RMM
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit

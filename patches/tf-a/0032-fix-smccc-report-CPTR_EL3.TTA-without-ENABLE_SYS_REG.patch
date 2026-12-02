@@ -1,7 +1,7 @@
 From d8f0cbd9c08e00d1a66d31bf7fdc501e0fa30e3b Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 2 Dec 2026 13:41:56 +0100
-Subject: [PATCH 32/32] fix(smccc): report CPTR_EL3.TTA without
+Subject: [PATCH 32/33] fix(smccc): report CPTR_EL3.TTA without
  ENABLE_SYS_REG_TRACE_FOR_NS
 
 CPTR_EL3_RESET_VAL sets TTA in every world. With

@@ -1,7 +1,7 @@
 From de58b835ce906df8cb85b4eb705855f2eb7fb0f9 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Fri, 2 Oct 2026 12:20:20 +0200
-Subject: [PATCH 21/32] feat(rdv3): enable DRTM support
+Subject: [PATCH 21/33] feat(rdv3): enable DRTM support
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit

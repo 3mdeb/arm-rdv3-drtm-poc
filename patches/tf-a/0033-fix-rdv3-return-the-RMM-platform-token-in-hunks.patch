@@ -1,0 +1,113 @@
+From a46ea56d5cdb41c79a4d4291658fafa7893c582c Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 2 Dec 2026 14:21:58 +0100
+Subject: [PATCH 33/33] fix(rdv3): return the RMM platform token in hunks
+
+Upstream TF-RMM asks for the platform token in hunks of 4080 bytes (its
+EL0 app shared page less the hunk header) and then, without the
+challenge, until no bytes remain. plat_rmmd_get_cca_attest_token()
+asserted a 4KB buffer and returned the whole token in one call, so BL31
+asserted on the first request of RMM boot:
+
+  ASSERT: plat/arm/board/neoverse_rd/platform/rdv3/rdv3_plat_attest_token.c:221
+
+Fetch the token from the RSE into a local buffer when the challenge is
+given, still waiting in BL31 for the whole token, and return it in
+hunks of the requested size with the remaining length, as FVP does.
+---
+ .../platform/rdv3/rdv3_plat_attest_token.c    | 64 +++++++++++++++----
+ 1 file changed, 52 insertions(+), 12 deletions(-)
+
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_plat_attest_token.c b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_plat_attest_token.c
+index 8e98d7980..98ab669cd 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_plat_attest_token.c
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_plat_attest_token.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <assert.h>
++#include <errno.h>
+ #include <stdint.h>
+ #include <string.h>
+ 
+@@ -213,26 +214,65 @@ uintptr_t firme_plat_shared_buf_addr(firme_instance_e instance,
+ 
+ #endif /* FIRME_SUPPORT */
+ 
++/* The realm platform token for the RMM, returned in hunks */
++static uint8_t rmm_token_buf[SZ_4K];
++static size_t rmm_token_len;
++static size_t rmm_token_offset;
++
++/*
++ * The RMM asks for the token with the challenge (hash_size != 0), in hunks of
++ * up to *len bytes (4080 with upstream TF-RMM), and then without it until
++ * *remaining_size is 0. The RSE returns the whole token in one go, so fetch it
++ * into rmm_token_buf on the first call and return it in hunks. The RMMD
++ * serialises the calls.
++ *
++ * Wait in BL31 until the RSE returns the whole token. The RMM prints an error
++ * for every E_RMM_AGAIN before it calls again.
++ */
+ int plat_rmmd_get_cca_attest_token(uintptr_t buf, size_t *len, uintptr_t hash,
+-				   size_t hash_size, size_t *remaining_size)
++				   size_t hash_size, uint64_t *remaining_size)
+ {
+ 	psa_status_t ret;
++	size_t hunk_len;
+ 
+-	assert(*len == SZ_4K);
++	if ((len == NULL) || (remaining_size == NULL) || (*len == 0U)) {
++		return -EINVAL;
++	}
+ 
+-	/*
+-	 * Wait in BL31 until the RSE returns the whole token. The RMM prints
+-	 * an error for every E_RMM_AGAIN before it calls again.
+-	 */
+-	ret = cca_attestation_get_plat_token(buf, len, hash, hash_size);
+-	if (ret != PSA_SUCCESS) {
+-		ERROR("Unable to fetch CCA attestation token\n");
+-		return -1;
++	if (hash_size != 0U) {
++		rmm_token_len = sizeof(rmm_token_buf);
++		rmm_token_offset = 0U;
++
++		ret = cca_attestation_get_plat_token((uintptr_t)rmm_token_buf,
++						     &rmm_token_len, hash,
++						     hash_size);
++		if (ret != PSA_SUCCESS) {
++			ERROR("Unable to fetch CCA attestation token\n");
++			rmm_token_len = 0U;
++			return -1;
++		}
++
++		assert(rmm_token_len <= sizeof(rmm_token_buf));
++	} else if (rmm_token_offset >= rmm_token_len) {
++		/* No token is being returned */
++		return -EINVAL;
++	}
++
++	hunk_len = rmm_token_len - rmm_token_offset;
++	if (hunk_len > *len) {
++		hunk_len = *len;
+ 	}
+ 
+-	assert(*len <= SZ_4K);
++	(void)memcpy((void *)buf, &rmm_token_buf[rmm_token_offset], hunk_len);
++	rmm_token_offset += hunk_len;
++
++	*len = hunk_len;
++	*remaining_size = rmm_token_len - rmm_token_offset;
+ 
+-	*remaining_size = 0;
++	if (*remaining_size == 0U) {
++		rmm_token_len = 0U;
++		rmm_token_offset = 0U;
++	}
+ 
+ 	return 0;
+ }
+-- 
+2.55.0
+
