@@ -480,9 +480,10 @@ Open points:
   `PLAT_TFTF_TESTS=firme-service ./build-scripts/build-test-tf-a-tests.sh -p rdv3 all`;
 * the RSE IAK public key of the FVP must be taken from the RSE build or
   provisioning data to verify the PAT signature;
-* the TPM side (EK certificate, credential activation, quote and verifier)
-  was tested on a host build of the same libftpm sources against tpm2-tools,
-  not yet on the FVP.
+* the TPM side (EK certificate, credential activation, quote of
+  sha384:17,18 and verifier) passes on the FVP (EL3 fTPM, Debian 13 guest
+  with tpm2-tools 5.7). Without the platform token, verify ends with
+  "FAILED: 1 check(s)" (no ev/pat.cbor).
 
 ---
 
