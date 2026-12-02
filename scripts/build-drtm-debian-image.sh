@@ -208,10 +208,13 @@ fi
 step "7. Inject into $IMG (INSTALL=$INSTALL)"
 CMDS=$KDIR/inject.debugfs
 {
-	echo "mkdir /root/drtm-poc"
-	echo "sif /root/drtm-poc mode 040755"
-	echo "sif /root/drtm-poc uid 0"
-	echo "sif /root/drtm-poc gid 0"
+	# debugfs mkdir of an existing directory leaves an unconnected inode
+	if ! dfs "stat /root/drtm-poc" | grep '^Inode:' >/dev/null; then
+		echo "mkdir /root/drtm-poc"
+		echo "sif /root/drtm-poc mode 040755"
+		echo "sif /root/drtm-poc uid 0"
+		echo "sif /root/drtm-poc gid 0"
+	fi
 	add() {	# add <host-file> <image-path> <mode>
 		echo "rm $2"
 		echo "write $1 $2"

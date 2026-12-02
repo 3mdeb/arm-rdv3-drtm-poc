@@ -21,15 +21,25 @@
 #                                       credential for the AK (tpm2-tools,
 #                                       tpm2_makecredential -T none)
 #   verify <dir> <nonce> [options]      check everything else
+#   import <uart log> <dir>             extract the evidence that
+#                                       "firme-tpm-evidence.sh export" printed
+#                                       on the guest UART (the last one in the
+#                                       log) into <dir>
+#   paste <file>...                     print shell commands that recreate the
+#                                       files in the guest, to paste into its
+#                                       console (credential, nonce)
 #
 # Needs python3-cryptography; tpm2-tools only for make-credential.
 
 import argparse
+import base64
+import io
 import hashlib
 import os
 import struct
 import subprocess
 import sys
+import tarfile
 
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature
@@ -549,6 +559,47 @@ def cmd_verify(args):
     print("All checks passed")
 
 
+EVIDENCE_BEGIN = "-----BEGIN DRTM-POC EVIDENCE-----"
+EVIDENCE_END = "-----END DRTM-POC EVIDENCE-----"
+
+
+def cmd_import(args):
+    with open(args.log, "rb") as f:
+        text = f.read().decode("ascii", "replace")
+    lines = [ln.strip("\r\n\t ") for ln in text.split("\n")]
+    # The last block: the BEGIN line printed by the script, not one in an
+    # echoed command line
+    begins = [i for i, ln in enumerate(lines) if ln == EVIDENCE_BEGIN]
+    if not begins:
+        sys.exit("no %s line in %s" % (EVIDENCE_BEGIN, args.log))
+    start = begins[-1] + 1
+    try:
+        end = lines.index(EVIDENCE_END, start)
+    except ValueError:
+        sys.exit("the last evidence block in %s has no end line" % args.log)
+    data = base64.b64decode("".join(lines[start:end]), validate=True)
+    os.makedirs(args.dir, exist_ok=True)
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+        for m in tar.getmembers():
+            if not m.isfile() or os.path.basename(m.name) != m.name:
+                sys.exit("unexpected member %r in the evidence" % m.name)
+            src = tar.extractfile(m)
+            with open(os.path.join(args.dir, m.name), "wb") as out:
+                out.write(src.read())
+            print("%s (%d bytes)" % (os.path.join(args.dir, m.name), m.size))
+
+
+def cmd_paste(args):
+    for path in args.files:
+        data = read(path)
+        name = os.path.basename(path)
+        print("base64 -d > %s <<'EOF'" % name)
+        b64 = base64.b64encode(data).decode()
+        for i in range(0, len(b64), 76):
+            print(b64[i:i + 76])
+        print("EOF")
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="Verifier of the RD-V3 DRTM + FIRME attestation PoC")
@@ -580,6 +631,17 @@ def main():
     p.add_argument("--ref-component", action="append", metavar="TYPE=HEX",
                    help="reference measurement of a PAT sw component")
     p.set_defaults(func=cmd_verify)
+
+    p = sub.add_parser("import",
+                       help="extract the evidence from a guest UART log")
+    p.add_argument("log", help="saved UART log of the guest")
+    p.add_argument("dir")
+    p.set_defaults(func=cmd_import)
+
+    p = sub.add_parser("paste", help="print shell commands that recreate "
+                       "files in the guest")
+    p.add_argument("files", nargs="+")
+    p.set_defaults(func=cmd_paste)
 
     args = ap.parse_args()
     args.func(args)

@@ -22,6 +22,12 @@
 #       for FIRME_ATTEST_PAT_GET. The platform attestation token obtained
 #       with it goes to <dir>/pat.cbor (needs the Linux FIRME driver).
 #
+#   firme-tpm-evidence.sh export <dir>
+#       Print the files of <dir> as a base64 tar between
+#       "-----BEGIN DRTM-POC EVIDENCE-----" and "-----END ...-----" lines, so
+#       they can be taken from the saved UART log of a guest without network
+#       (verify-drtm-evidence.py import <uart log> <dir>).
+#
 # Copy <dir> to the verifier (drtm-poc/scripts/verify-drtm-evidence.py).
 
 set -euo pipefail
@@ -42,7 +48,7 @@ unhex() {
 }
 
 usage() {
-	sed -n '4,25p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '4,31p' "$0" | sed 's/^# \{0,1\}//'
 	exit 1
 }
 
@@ -92,10 +98,24 @@ cmd_quote() {
 	hexdump_ "$d/pat-challenge.bin"; echo
 }
 
+cmd_export() {
+	local d=$1
+
+	[ -d "$d" ] || { echo "no directory $d" >&2; exit 1; }
+	# Only the evidence, not the TPM object contexts or the temporary files
+	echo "-----BEGIN DRTM-POC EVIDENCE-----"
+	tar -C "$d" -czf - --ignore-failed-read \
+		$(cd "$d" && ls ek.pub ek.crt ak.pub ak.name secret.bin quote.msg \
+			quote.sig pcrs.bin pcr-selection.txt pat-challenge.bin \
+			pat.cbor 2>/dev/null) | base64 -w 76
+	echo "-----END DRTM-POC EVIDENCE-----"
+}
+
 [ $# -ge 2 ] || usage
 case $1 in
 keys)		cmd_keys "$2" ;;
 activate)	[ $# -eq 3 ] || usage; cmd_activate "$2" "$3" ;;
 quote)		[ $# -ge 3 ] || usage; cmd_quote "$2" "$3" "${4:-}" ;;
+export)		cmd_export "$2" ;;
 *)		usage ;;
 esac

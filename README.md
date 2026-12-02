@@ -421,27 +421,55 @@ Create a new test CA with `scripts/gen-ek-ca.sh <dir>` and build with
 
 ## Guest and verifier
 
-Guest (`/root/drtm-poc/firme-tpm-evidence.sh` in the Debian image, needs
-`apt install tpm2-tools`):
+The FVP guest has no network (the model scripts only add one with a TAP
+bridge). Add tpm2-tools and the current guest scripts to the image offline,
+with the FVP stopped (needs docker and debugfs, no root):
 
 ```sh
+scripts/add-guest-tools.sh <debian.raw>                # tpm2-tools + deps, scripts
+SCRIPTS_ONLY=1 scripts/add-guest-tools.sh <debian.raw> # scripts only
+```
+
+apt resolves `tpm2-tools` and `libtss2-tcti-device0t64` for arm64 against the
+dpkg status of the image in a `debian:trixie` container, so only the missing
+packages go to `/root/drtm-poc/debs`. In the guest:
+`dpkg -i /root/drtm-poc/debs/*.deb`.
+
+Files go to the guest by pasting the output of
+`verify-drtm-evidence.py paste <file>...` (`base64 -d` here-documents) into
+its console, and come back with `firme-tpm-evidence.sh export <dir>`, which
+prints the evidence as base64 on the UART; `verify-drtm-evidence.py import`
+takes the last such block from the UART log the model scripts save
+(`model-scripts/rdinfra/platforms/rdv3/rdv3/refinfra-*-uart-0-nsec_*.txt`).
+
+Guest (`/root/drtm-poc/firme-tpm-evidence.sh`), after the DRTM launch
+(`DRTM: launch completed` in the kernel log):
+
+```sh
+cd /root/drtm-poc
 ./firme-tpm-evidence.sh keys ev                     # EK, EK certificate, AK
-# verifier: credential for the AK
+./firme-tpm-evidence.sh export ev                   # -> host
+# paste cred.bin and nonce.bin from the host
 ./firme-tpm-evidence.sh activate ev cred.bin        # -> ev/secret.bin
-# verifier: nonce
 ./firme-tpm-evidence.sh quote ev nonce.bin          # quote of sha384:17,18
 # PAT_GET with ev/pat-challenge.bin -> ev/pat.cbor (Linux FIRME driver, TBD)
+./firme-tpm-evidence.sh export ev                   # -> host
 ```
 
 Verifier (host, python3-cryptography and tpm2-tools;
 `scripts/verify-drtm-evidence.py`):
 
 ```sh
+LOG=$(ls -t model-scripts/rdinfra/platforms/rdv3/rdv3/refinfra-*-uart-0-nsec_*.txt | head -1)
+verify-drtm-evidence.py import "$LOG" ev
 verify-drtm-evidence.py make-credential ev keys/ek-ca.crt cred.bin secret.bin
 verify-drtm-evidence.py nonce nonce.bin
+verify-drtm-evidence.py paste cred.bin nonce.bin    # -> guest console
+# after activate, quote and export in the guest:
+verify-drtm-evidence.py import "$LOG" ev
 verify-drtm-evidence.py verify ev nonce.bin --ca keys/ek-ca.crt \
-        --secret secret.bin --event-log drtm-event-log.bin \
-        --iak rse-iak.pem --ref-component BL31=<hex>
+        --secret secret.bin [--event-log drtm-event-log.bin] \
+        [--iak rse-iak.pem --ref-component BL31=<hex>]
 ```
 
 Open points:
