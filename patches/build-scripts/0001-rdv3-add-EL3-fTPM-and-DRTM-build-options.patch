@@ -1,7 +1,7 @@
 From a39e52fa24938a947575a75bc856652f8dde4ff0 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Fri, 2 Oct 2026 12:20:22 +0200
-Subject: [PATCH 1/4] rdv3: add EL3 fTPM and DRTM build options
+Subject: [PATCH 1/5] rdv3: add EL3 fTPM and DRTM build options
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit

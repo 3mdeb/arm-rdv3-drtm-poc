@@ -25,6 +25,10 @@
 #                                       "firme-tpm-evidence.sh export" printed
 #                                       on the guest UART (the last one in the
 #                                       log) into <dir>
+#   event-log <uart log> <out>          extract the DRTM Event Log that BL31
+#                                       printed on the secure UART
+#                                       (DRTM_PRINT_EVENT_LOG=1, the last one in
+#                                       the log) for verify --event-log
 #   paste <file>...                     print shell commands that recreate the
 #                                       files in the guest, to paste into its
 #                                       console (credential, nonce)
@@ -564,8 +568,9 @@ EVIDENCE_BEGIN = "-----BEGIN DRTM-POC EVIDENCE-----"
 EVIDENCE_END = "-----END DRTM-POC EVIDENCE-----"
 
 
-def cmd_import(args):
-    with open(args.log, "rb") as f:
+def uart_last_block(path, begin, end):
+    """Lines of the last begin/end block in a saved UART log"""
+    with open(path, "rb") as f:
         text = f.read().decode("ascii", "replace")
     # Drop terminal control sequences (bash prints ESC[?2004l before the
     # output of a command) and keep what a CR left visible on each line
@@ -575,17 +580,23 @@ def cmd_import(args):
         parts = [p.strip("\t ") for p in ln.split("\r")]
         parts = [p for p in parts if p]
         lines.append(parts[-1] if parts else "")
-    # The last block: the BEGIN line printed by the script, not one in an
+    # The last block: the BEGIN line printed on its own, not one in an
     # echoed command line
-    begins = [i for i, ln in enumerate(lines) if ln == EVIDENCE_BEGIN]
+    begins = [i for i, ln in enumerate(lines) if ln == begin]
     if not begins:
-        sys.exit("no %s line in %s" % (EVIDENCE_BEGIN, args.log))
+        sys.exit("no %s line in %s" % (begin, path))
     start = begins[-1] + 1
     try:
-        end = lines.index(EVIDENCE_END, start)
+        stop = lines.index(end, start)
     except ValueError:
-        sys.exit("the last evidence block in %s has no end line" % args.log)
-    data = base64.b64decode("".join(lines[start:end]), validate=True)
+        sys.exit("the last %s block in %s has no end line" % (begin, path))
+    return lines[start:stop]
+
+
+def cmd_import(args):
+    data = base64.b64decode(
+        "".join(uart_last_block(args.log, EVIDENCE_BEGIN, EVIDENCE_END)),
+        validate=True)
     os.makedirs(args.dir, exist_ok=True)
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
         for m in tar.getmembers():
@@ -595,6 +606,19 @@ def cmd_import(args):
             with open(os.path.join(args.dir, m.name), "wb") as out:
                 out.write(src.read())
             print("%s (%d bytes)" % (os.path.join(args.dir, m.name), m.size))
+
+
+EVENT_LOG_BEGIN = "-----BEGIN DRTM EVENT LOG-----"
+EVENT_LOG_END = "-----END DRTM EVENT LOG-----"
+
+
+def cmd_event_log(args):
+    data = bytes.fromhex(
+        "".join(uart_last_block(args.log, EVENT_LOG_BEGIN, EVENT_LOG_END)))
+    with open(args.out, "wb") as f:
+        f.write(data)
+    print("%s (%d bytes, %d events)" %
+          (args.out, len(data), len(parse_event_log(data))))
 
 
 def cmd_paste(args):
@@ -645,6 +669,13 @@ def main():
     p.add_argument("log", help="saved UART log of the guest")
     p.add_argument("dir")
     p.set_defaults(func=cmd_import)
+
+    p = sub.add_parser("event-log",
+                       help="extract the DRTM Event Log that BL31 printed "
+                       "(DRTM_PRINT_EVENT_LOG=1) from a secure UART log")
+    p.add_argument("log", help="saved secure UART log")
+    p.add_argument("out", help="DRTM Event Log (for verify --event-log)")
+    p.set_defaults(func=cmd_event_log)
 
     p = sub.add_parser("paste", help="print shell commands that recreate "
                        "files in the guest")

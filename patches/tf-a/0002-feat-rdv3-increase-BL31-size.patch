@@ -1,7 +1,7 @@
 From 609bfda9b1c93f92b43cec7db79898e6f10ed074 Mon Sep 17 00:00:00 2001
 From: Rakshit Goyal <rakshit.goyal@arm.com>
 Date: Fri, 20 Jun 2025 18:58:18 +0000
-Subject: [PATCH 02/33] feat(rdv3): increase BL31 size
+Subject: [PATCH 02/34] feat(rdv3): increase BL31 size
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit

@@ -1,7 +1,7 @@
 From 38e426ca32b2147c505f05f455a1c82779b9fd33 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Filip=20Lewi=C5=84ski?= <filip.lewinski@3mdeb.com>
 Date: Fri, 16 Oct 2026 15:46:45 +0200
-Subject: [PATCH 2/4] rdv3: enable BRBE for the non-secure world
+Subject: [PATCH 2/5] rdv3: enable BRBE for the non-secure world
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit

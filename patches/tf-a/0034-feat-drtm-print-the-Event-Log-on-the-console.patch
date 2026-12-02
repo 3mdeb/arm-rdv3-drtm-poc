@@ -1,0 +1,118 @@
+From 87427c09c88b3a5556f8fb6aa2ebc484ef60519c Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 2 Dec 2026 16:55:32 +0100
+Subject: [PATCH 34/34] feat(drtm): print the Event Log on the console
+
+The DRTM Event Log reaches only the DLME, in its DLME data. A verifier
+that replays it against the DRTM PCRs of a TPM quote has no copy when
+the OS does not export it.
+
+Add DRTM_PRINT_EVENT_LOG (default 0): print the Event Log of each
+dynamic launch on the console, once the measurements are complete, as
+hex between "-----BEGIN DRTM EVENT LOG-----" and
+"-----END DRTM EVENT LOG-----" lines.
+---
+ Makefile                                  |  2 ++
+ docs/getting_started/build-options.rst    |  6 ++++++
+ make_helpers/defaults.mk                  |  3 +++
+ services/std_svc/drtm/drtm_measurements.c | 26 +++++++++++++++++++++++
+ 4 files changed, 37 insertions(+)
+
+diff --git a/Makefile b/Makefile
+index 38e789305..defae0769 100644
+--- a/Makefile
++++ b/Makefile
+@@ -595,6 +595,7 @@ $(call assert_booleans,\
+ 	DICE_PROTECTION_ENVIRONMENT \
+ 	DISCRETE_TPM \
+ 	DRTM_SUPPORT \
++	DRTM_PRINT_EVENT_LOG \
+ 	DSU_PDL2_SUPPORT \
+ 	DYN_DISABLE_AUTH \
+ 	EARLY_CONSOLE \
+@@ -817,6 +818,7 @@ $(call add_defines,\
+ 	DISABLE_MTPMU \
+ 	DISCRETE_TPM \
+ 	DRTM_SUPPORT \
++	DRTM_PRINT_EVENT_LOG \
+ 	DSU_PDL2_SUPPORT \
+ 	DYN_DISABLE_AUTH \
+ 	EARLY_CONSOLE \
+diff --git a/docs/getting_started/build-options.rst b/docs/getting_started/build-options.rst
+index 1e36ed0f9..5de0c7bb6 100644
+--- a/docs/getting_started/build-options.rst
++++ b/docs/getting_started/build-options.rst
+@@ -1582,6 +1582,12 @@ Common build options
+    be used and for the platforms which use ``RESET_TO_BL31`` platform owners
+    should have mechanism to authenticate BL31. This option defaults to 0.
+ 
++-  ``DRTM_PRINT_EVENT_LOG``: Boolean flag to print the DRTM Event Log on the
++   console, as hex between ``-----BEGIN DRTM EVENT LOG-----`` and
++   ``-----END DRTM EVENT LOG-----`` lines, at each dynamic launch, for a
++   verifier when the DLME does not pass it on. Only used with
++   ``DRTM_SUPPORT=1``. This option defaults to 0.
++
+ -  ``ENABLE_RMM``: Boolean flag to enable the Realm-EL2 payload (RMM).
+    This will take care of loading and initialising an image in Realm-EL2, and
+    will at runtime dispatch calls from non-secure world to the RMM, if
+diff --git a/make_helpers/defaults.mk b/make_helpers/defaults.mk
+index 39ae46237..7f5b09df5 100644
+--- a/make_helpers/defaults.mk
++++ b/make_helpers/defaults.mk
+@@ -412,6 +412,9 @@ endif
+ # Dynamic Root of Trust for Measurement support
+ DRTM_SUPPORT			:= 0
+ 
++# Print the DRTM Event Log on the console at each dynamic launch
++DRTM_PRINT_EVENT_LOG		:= 0
++
+ # Check platform if cache management operations should be performed.
+ # Disabled by default.
+ CONDITIONAL_CMO			:= 0
+diff --git a/services/std_svc/drtm/drtm_measurements.c b/services/std_svc/drtm/drtm_measurements.c
+index bb59f3350..d617dc102 100644
+--- a/services/std_svc/drtm/drtm_measurements.c
++++ b/services/std_svc/drtm/drtm_measurements.c
+@@ -265,6 +265,28 @@ static void drtm_event_log_init(uint8_t *event_log_start,
+ 	}
+ }
+ 
++#if DRTM_PRINT_EVENT_LOG
++/*
++ * Print the Event Log of this launch on the console, as hex between BEGIN and
++ * END lines, for a verifier when the DLME cannot pass it on (e.g. an OS that
++ * does not export it). It is what the DLME gets in its DLME data.
++ */
++static void drtm_print_event_log(void)
++{
++	size_t size = event_log_get_cur_size(drtm_event_log);
++
++	printf("DRTM: Event Log, %zu bytes\n", size);
++	printf("-----BEGIN DRTM EVENT LOG-----\n");
++	for (size_t i = 0U; i < size; i++) {
++		printf("%02x", drtm_event_log[i]);
++		if (((i % 32U) == 31U) || (i == (size - 1U))) {
++			printf("\n");
++		}
++	}
++	printf("-----END DRTM EVENT LOG-----\n");
++}
++#endif /* DRTM_PRINT_EVENT_LOG */
++
+ enum drtm_retc drtm_take_measurements(const struct_drtm_dl_args *a)
+ {
+ 	int rc;
+@@ -432,6 +454,10 @@ enum drtm_retc drtm_take_measurements(const struct_drtm_dl_args *a)
+ 	 * 0xFF (1 byte in size) into PCR[17] and PCR[18] and enter remediation.
+ 	 */
+ 
++#if DRTM_PRINT_EVENT_LOG
++	drtm_print_event_log();
++#endif
++
+ 	return SUCCESS;
+ }
+ 
+-- 
+2.55.0
+

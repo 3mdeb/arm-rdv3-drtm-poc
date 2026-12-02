@@ -181,11 +181,11 @@ Upstream also disables `TPM2_CertifyX509` by default (`CC_CertifyX509`).
 ```sh
 ms-tpm-20-ref  ee21db0a941decd3cac67925ea3310873af60ab3 (main, TPM 2.0 v1.83)
   external/wolfssl  9c87f979a7f1d3a6d786b260653d566c1d31a1c4 (submodule)
-tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (33 patches)
+tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (34 patches)
 rmm               upstream 2daea41fca407d18a9e56e8e64482c1912972504 (no patches)
 tf-a-tests        upstream 272b8ce49111b6e7ac730faff726d2d057db4617 + patches/tf-a-tests/ (3 patches)
 edk2-platforms    RD-INFRA-2025.07.03 + patches/edk2-platforms/    (4 patches)
-build-scripts     RD-INFRA-2025.07.03 + patches/build-scripts/     (4 patches)
+build-scripts     RD-INFRA-2025.07.03 + patches/build-scripts/     (5 patches)
 container-scripts RD-INFRA-2024.12.20 + patches/container-scripts/ (2 patches)
 ```
 
@@ -203,6 +203,7 @@ exclusions). The tf-a series has four parts:
 | 0010–0013 | this PoC, for the upstream base | BL31 translation tables on every RD-V3 variant, revert of the switch to SFCP for the AP to RSE calls, blocking MHU wait between the transfers of a reply, RMM platform token fetched in one call |
 | 0014–0028 | this PoC, DRTM                  | SMMU save and restore, DRTM fixes, PCR hooks, EL3 fTPM, SiP SMC, RD-V3 DRTM support, NS DRAM in the DRTM address map, DEN0113 event data, DCE, debug/lifecycle and unused-bank measurements      |
 | 0029–0033 | this PoC, FIRME attestation     | FIRME attestation service enabled on RD-V3 with `ENABLE_RMM=1`, EK certificate provisioning in the EL3 fTPM, RD-V3 carveout for the `RMM_RESERVE_MEMORY` SMC, `CPTR_EL3.TTA` in `SMCCC_ARCH_FEATURE_AVAILABILITY`, the RMM platform token in hunks (upstream TF-RMM boot) |
+| 0034      | this PoC, DRTM evidence         | `DRTM_PRINT_EVENT_LOG`: the DRTM Event Log of each launch printed on the secure UART for the verifier                                                                                          |
 
 Each fork patch names its RD-INFRA-2025.07.03 commit in its message. The
 SFCP revert is needed because the RD-INFRA RSE speaks only the RSE comms
@@ -215,7 +216,9 @@ upstream TF-A (output paths, tool paths, mbedTLS from TF-A's
 `RMM_V1_COMPAT`, the RMM built with `RMM_EL3_COMPAT_RESERVE_MEM=OFF` so
 that its memory, including the 16MB granule tracking array, comes from the
 TF-A carveout, upstream TF-A option names for the tf-a-tests build,
-`PLAT_TFTF_TESTS`) and adds the EK CA. The container-scripts patches clone
+`PLAT_TFTF_TESTS`) and adds the EK CA. 0005 builds TF-A with
+`DRTM_PRINT_EVENT_LOG=1` when DRTM is enabled (`PLAT_DRTM_PRINT_EVENT_LOG=0`
+to disable). The container-scripts patches clone
 dtc over HTTPS (`git://git.kernel.org` is often blocked) and install
 `pyelftools`, which upstream TF-RMM needs to build its EL0 apps.
 
@@ -329,7 +332,10 @@ fTPM wiring: the DRTM core calls two new weak hooks
   OS at locality 0 can neither reset nor extend them.
 
 Expected on the secure UART after a dynamic launch:
-`DRTM: fTPM PCR17-22 reset (D-CRTM, locality 4)`.
+`DRTM: fTPM PCR17-22 reset (D-CRTM, locality 4)`, then, with
+`DRTM_PRINT_EVENT_LOG=1` (the build-scripts default with DRTM), the Event Log
+of the launch as hex between `-----BEGIN DRTM EVENT LOG-----` and
+`-----END DRTM EVENT LOG-----` (`verify-drtm-evidence.py event-log`).
 
 
 ---
@@ -460,22 +466,26 @@ Verifier (host, python3-cryptography and tpm2-tools;
 `scripts/verify-drtm-evidence.py`):
 
 ```sh
-LOG=$(ls -t model-scripts/rdinfra/platforms/rdv3/rdv3/refinfra-*-uart-0-nsec_*.txt | head -1)
+LOGS=model-scripts/rdinfra/platforms/rdv3/rdv3
+LOG=$(ls -t $LOGS/refinfra-*-uart-0-nsec_*.txt | head -1)
+SEC=$(ls -t $LOGS/refinfra-*-uart-0-sec_*.txt | head -1)
 verify-drtm-evidence.py import "$LOG" ev
 verify-drtm-evidence.py make-credential ev keys/ek-ca.crt cred.bin secret.bin
 verify-drtm-evidence.py nonce nonce.bin
 verify-drtm-evidence.py paste cred.bin nonce.bin    # -> guest console
 # after activate, quote and export in the guest:
 verify-drtm-evidence.py import "$LOG" ev
+verify-drtm-evidence.py event-log "$SEC" drtm-event-log.bin  # printed by BL31
 verify-drtm-evidence.py verify ev nonce.bin --ca keys/ek-ca.crt \
-        --secret secret.bin [--event-log drtm-event-log.bin] \
+        --secret secret.bin --event-log drtm-event-log.bin \
         [--iak rse-iak.pem --ref-component BL31=<hex>]
 ```
 
 Open points:
 
 * Linux: no FIRME driver yet, so `pat.cbor` cannot be fetched from Linux,
-  and the DRTM Event Log is not exported to user space. TFTF tests the
+  and the DRTM Event Log is not exported to user space (BL31 prints it on
+  the secure UART instead, `DRTM_PRINT_EVENT_LOG`). TFTF tests the
   Non-secure `PAT_GET`:
   `PLAT_TFTF_TESTS=firme-service ./build-scripts/build-test-tf-a-tests.sh -p rdv3 all`;
 * the RSE IAK public key of the FVP must be taken from the RSE build or

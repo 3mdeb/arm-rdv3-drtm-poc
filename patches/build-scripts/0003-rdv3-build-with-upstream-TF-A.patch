@@ -1,7 +1,7 @@
 From 42a724bb7f37c1bd5ac8bf46406bf261ff720d7a Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Iwanicki?= <michal.iwanicki@3mdeb.com>
 Date: Fri, 23 Oct 2026 14:19:32 +0200
-Subject: [PATCH 3/4] rdv3: build with upstream TF-A
+Subject: [PATCH 3/5] rdv3: build with upstream TF-A
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit

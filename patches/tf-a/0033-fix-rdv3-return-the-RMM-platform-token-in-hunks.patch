@@ -1,7 +1,7 @@
 From a46ea56d5cdb41c79a4d4291658fafa7893c582c Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 2 Dec 2026 14:21:58 +0100
-Subject: [PATCH 33/33] fix(rdv3): return the RMM platform token in hunks
+Subject: [PATCH 33/34] fix(rdv3): return the RMM platform token in hunks
 
 Upstream TF-RMM asks for the platform token in hunks of 4080 bytes (its
 EL0 app shared page less the hunk header) and then, without the

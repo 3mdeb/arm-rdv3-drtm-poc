@@ -1,0 +1,33 @@
+From c47d3e80c06f5e06e5eeb1fa6bd2bf8b7df09ced Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 2 Dec 2026 16:55:41 +0100
+Subject: [PATCH 5/5] rdv3: print the DRTM Event Log on the secure UART
+
+With PLAT_ENABLE_DRTM=1, build TF-A with DRTM_PRINT_EVENT_LOG=1, so
+BL31 prints the DRTM Event Log of each dynamic launch for the verifier
+of the DRTM PoC, which replays it against the quoted DRTM PCRs.
+PLAT_DRTM_PRINT_EVENT_LOG=0 disables it.
+---
+ configs/rdv3/rdv3 | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/configs/rdv3/rdv3 b/configs/rdv3/rdv3
+index 59e9c4e..a5f6720 100755
+--- a/configs/rdv3/rdv3
++++ b/configs/rdv3/rdv3
+@@ -114,9 +114,11 @@ fi
+ 
+ # DRTM service in BL31 (TF-A experimental feature). Enable with PLAT_ENABLE_DRTM=1;
+ # combine with PLAT_ENABLE_EL3_FTPM=1 to extend the measurements into PCR17/PCR18
+-# of the EL3 fTPM.
++# of the EL3 fTPM. BL31 prints the DRTM Event Log of each launch on the secure
++# UART for the verifier (PLAT_DRTM_PRINT_EVENT_LOG=0 to disable).
+ if [ "${PLAT_ENABLE_DRTM:-0}" == "1" ]; then
+ 	TF_A_BUILD_FLAGS="$TF_A_BUILD_FLAGS DRTM_SUPPORT=1"
++	TF_A_BUILD_FLAGS="$TF_A_BUILD_FLAGS DRTM_PRINT_EVENT_LOG=${PLAT_DRTM_PRINT_EVENT_LOG:-1}"
+ fi
+ 
+ if [ "${RMM_BUILD_ENABLED}" == "1" ]; then
+-- 
+2.55.0
+
