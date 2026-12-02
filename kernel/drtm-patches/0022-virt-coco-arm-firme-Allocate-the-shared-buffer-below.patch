@@ -1,0 +1,63 @@
+From 5021744caeb2013934a0859e287c87d9d74b707b Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 2 Dec 2026 17:54:29 +0100
+Subject: [PATCH] virt: coco: arm-firme: Allocate the shared buffer below 4 GiB
+
+EL3 maps the PAT_GET shared buffer flat into its own translation regime,
+which need not cover all of DRAM. RD-V3 BL31 has a 64 GiB address space
+while the second DRAM bank is at 0x8080000000, so a buffer there fails
+with INVALID_PARAMETERS (mmap_add_dynamic_region() returns -ERANGE).
+
+Allocate the buffer from ZONE_DMA32, the first DRAM bank on Arm
+platforms, and fall back to any memory. Print its address.
+---
+ drivers/virt/coco/arm-firme/arm-firme.c | 19 ++++++++++++++++---
+ 1 file changed, 16 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/virt/coco/arm-firme/arm-firme.c b/drivers/virt/coco/arm-firme/arm-firme.c
+index a3f5df1..b08def3 100644
+--- a/drivers/virt/coco/arm-firme/arm-firme.c
++++ b/drivers/virt/coco/arm-firme/arm-firme.c
+@@ -281,6 +281,7 @@ static int firme_probe(void)
+ {
+ 	struct arm_smccc_res res;
+ 	u64 base1, attest0, attest1;
++	phys_addr_t buf_pa;
+ 	u32 version;
+ 	int ret;
+ 
+@@ -329,16 +330,28 @@ static int firme_probe(void)
+ 		return -ENODEV;
+ 	}
+ 
+-	/* Naturally aligned, so FIRME page aligned */
++	/*
++	 * Naturally aligned, so FIRME page aligned. EL3 maps the buffer
++	 * flat, and its translation regime may not reach all of DRAM: on
++	 * RD-V3 BL31 has a 64 GiB address space while the second DRAM bank
++	 * is at 0x8080000000, which fails PAT_GET with INVALID_PARAMETERS.
++	 * Prefer memory below 4 GiB, the first DRAM bank on Arm platforms.
++	 */
+ 	firme.buf_order = get_order(firme.buf_size);
+-	firme.buf = (void *)__get_free_pages(GFP_KERNEL | __GFP_ZERO,
++	firme.buf = (void *)__get_free_pages(GFP_KERNEL | GFP_DMA32 |
++					     __GFP_ZERO | __GFP_NOWARN,
+ 					     firme.buf_order);
++	if (!firme.buf)
++		firme.buf = (void *)__get_free_pages(GFP_KERNEL | __GFP_ZERO,
++						     firme.buf_order);
+ 	if (!firme.buf)
+ 		return -ENOMEM;
++	buf_pa = virt_to_phys(firme.buf);
+ 
+-	pr_info("attestation service %lu.%lu, PAT_GET with a %zu byte buffer, PAT up to %llu pages\n",
++	pr_info("attestation service %lu.%lu, PAT_GET with a %zu byte buffer at %pa, PAT up to %llu pages\n",
+ 		FIELD_GET(FIRME_VERSION_MAJOR, version),
+ 		FIELD_GET(FIRME_VERSION_MINOR, version), firme.buf_size,
++		&buf_pa,
+ 		FIELD_GET(FIRME_ATTEST_MAX_PAT_PG_CNT, attest1));
+ 	return 0;
+ }
+-- 
+2.55.0
+

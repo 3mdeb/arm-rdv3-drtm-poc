@@ -562,6 +562,10 @@ Debian 6.12.107-1 source):
   is the 32/48/64 byte challenge, the outblob the CBOR Platform Attestation
   Token, read in shared buffer hunks (BUSY/OP_CONFLICT retried). Modelled on
   the NVIDIA FIRME driver in NV-Kernels (which uses SiP FIDs).
+* `0022`: `arm-firme` allocates the shared buffer below 4 GiB. BL31 maps it
+  flat and the RD-V3 BL31 address space is 64 GiB, while the second DRAM
+  bank is at `0x8080000000` (`PAT_GET` failed with -2, secure UART
+  `mmap_add_dynamic_region failed rc=-34`).
 
 Build: `ARM64_DRTM=y ARM_FIRME_ATTEST=y` on top of the Debian config, default
 policy `auto` (`drtm=off|auto|enforce` overrides). `ARM_FIRME_ATTEST` selects
