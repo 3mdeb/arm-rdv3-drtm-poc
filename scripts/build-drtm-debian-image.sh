@@ -27,7 +27,8 @@
 #                      modified in place)
 #   PATCHES=<dir>      patch directory (default: <poc>/kernel/drtm-patches),
 #                      PATCHES= (empty) for a plain rebuild
-#   EXTRA_CONFIG="..." options on top of the Debian config (default: DRTM)
+#   EXTRA_CONFIG="..." options on top of the Debian config (default: DRTM
+#                      and the FIRME attestation driver)
 #   OUT_SUFFIX=<s>     kernel image suffix (default .drtm)
 #   INSTALL=poc|default
 #       poc     (default) copy the kernel and guest scripts to /root/drtm-poc;
@@ -51,7 +52,7 @@ POC=$(cd "$(dirname "$0")/.." && pwd)
 WORK=$(realpath -m "${1:-drtm-image}")
 IMAGE_VERSION=${IMAGE_VERSION:-20260914-2601}
 PATCHES=${PATCHES-$POC/kernel/drtm-patches}
-EXTRA_CONFIG=${EXTRA_CONFIG-ARM64_DRTM=y EFI_STUB_DRTM_DEFAULT_OFF=n EFI_STUB_DRTM_DEFAULT_AUTO=y}
+EXTRA_CONFIG=${EXTRA_CONFIG-ARM64_DRTM=y EFI_STUB_DRTM_DEFAULT_OFF=n EFI_STUB_DRTM_DEFAULT_AUTO=y ARM_FIRME_ATTEST=y}
 OUT_SUFFIX=${OUT_SUFFIX-.drtm}
 INSTALL=${INSTALL:-poc}
 KDIR=$WORK/debian-kernel

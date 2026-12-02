@@ -181,7 +181,7 @@ Upstream also disables `TPM2_CertifyX509` by default (`CC_CertifyX509`).
 ```sh
 ms-tpm-20-ref  ee21db0a941decd3cac67925ea3310873af60ab3 (main, TPM 2.0 v1.83)
   external/wolfssl  9c87f979a7f1d3a6d786b260653d566c1d31a1c4 (submodule)
-tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (34 patches)
+tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (35 patches)
 rmm               upstream 2daea41fca407d18a9e56e8e64482c1912972504 (no patches)
 tf-a-tests        upstream 272b8ce49111b6e7ac730faff726d2d057db4617 + patches/tf-a-tests/ (3 patches)
 edk2-platforms    RD-INFRA-2025.07.03 + patches/edk2-platforms/    (4 patches)
@@ -204,6 +204,7 @@ exclusions). The tf-a series has four parts:
 | 0014–0028 | this PoC, DRTM                  | SMMU save and restore, DRTM fixes, PCR hooks, EL3 fTPM, SiP SMC, RD-V3 DRTM support, NS DRAM in the DRTM address map, DEN0113 event data, DCE, debug/lifecycle and unused-bank measurements      |
 | 0029–0033 | this PoC, FIRME attestation     | FIRME attestation service enabled on RD-V3 with `ENABLE_RMM=1`, EK certificate provisioning in the EL3 fTPM, RD-V3 carveout for the `RMM_RESERVE_MEMORY` SMC, `CPTR_EL3.TTA` in `SMCCC_ARCH_FEATURE_AVAILABILITY`, the RMM platform token in hunks (upstream TF-RMM boot) |
 | 0034      | this PoC, DRTM evidence         | `DRTM_PRINT_EVENT_LOG`: the DRTM Event Log of each launch printed on the secure UART for the verifier                                                                                          |
+| 0035      | this PoC, FIRME attestation     | rdv3: an OP_CONFLICT retry of `PAT_GET` (RSE request pending) redoes the RSE call with the challenge of the request instead of an empty one                                                    |
 
 Each fork patch names its RD-INFRA-2025.07.03 commit in its message. The
 SFCP revert is needed because the RD-INFRA RSE speaks only the RSE comms
@@ -458,9 +459,16 @@ cd /root/drtm-poc
 # paste cred.bin and nonce.bin from the host
 ./firme-tpm-evidence.sh activate ev cred.bin        # -> ev/secret.bin
 ./firme-tpm-evidence.sh quote ev nonce.bin          # quote of sha384:17,18
-# PAT_GET with ev/pat-challenge.bin -> ev/pat.cbor (Linux FIRME driver, TBD)
+                                                    # + ev/drtm-event-log.bin
+./firme-tpm-evidence.sh pat ev                      # PAT_GET -> ev/pat.cbor
 ./firme-tpm-evidence.sh export ev                   # -> host
 ```
+
+`quote` copies the DRTM event log from
+`/sys/kernel/security/drtm/binary_event_log` and `pat` gets the platform
+token through configfs-tsm (`/sys/kernel/config/tsm/report`, provider
+`arm_firme`); both need the kernel patches `0020` and `0021` (see the kernel
+DRTM section).
 
 Verifier (host, python3-cryptography and tpm2-tools;
 `scripts/verify-drtm-evidence.py`):
@@ -475,25 +483,26 @@ verify-drtm-evidence.py nonce nonce.bin
 verify-drtm-evidence.py paste cred.bin nonce.bin    # -> guest console
 # after activate, quote and export in the guest:
 verify-drtm-evidence.py import "$LOG" ev
-verify-drtm-evidence.py event-log "$SEC" drtm-event-log.bin  # printed by BL31
 verify-drtm-evidence.py verify ev nonce.bin --ca keys/ek-ca.crt \
-        --secret secret.bin --event-log drtm-event-log.bin \
-        [--iak rse-iak.pem --ref-component BL31=<hex>]
+        --secret secret.bin [--iak rse-iak.pem --ref-component BL31=<hex>]
 ```
+
+verify replays `ev/drtm-event-log.bin`, the log from the kernel. The log BL31
+prints on the secure UART is the same; with a kernel without patch `0020` take
+that one: `verify-drtm-evidence.py event-log "$SEC" drtm-event-log.bin` and
+`verify ... --event-log drtm-event-log.bin`.
 
 Open points:
 
-* Linux: no FIRME driver yet, so `pat.cbor` cannot be fetched from Linux,
-  and the DRTM Event Log is not exported to user space (BL31 prints it on
-  the secure UART instead, `DRTM_PRINT_EVENT_LOG`). TFTF tests the
-  Non-secure `PAT_GET`:
+* Linux: the event log export (`0020`) and the `arm-firme` PAT driver
+  (`0021`) are not tested on the FVP yet. TFTF tests the Non-secure
+  `PAT_GET`:
   `PLAT_TFTF_TESTS=firme-service ./build-scripts/build-test-tf-a-tests.sh -p rdv3 all`;
 * the RSE IAK public key of the FVP must be taken from the RSE build or
   provisioning data to verify the PAT signature;
 * the TPM side (EK certificate, credential activation, quote of
   sha384:17,18 and verifier) passes on the FVP (EL3 fTPM, Debian 13 guest
-  with tpm2-tools 5.7). Without the platform token, verify ends with
-  "FAILED: 1 check(s)" (no ev/pat.cbor).
+  with tpm2-tools 5.7), with the event log from BL31.
 
 ---
 
@@ -542,12 +551,27 @@ Debian 6.12.107-1 source):
 * RD-V3: accept DRTM interface 1.0, as reported by TF-A (its DRTM service
   already handles revision 2 parameters, the FEATURES encodings and launch
   features the stub uses).
+* `0020`: the DRTM event log from the DLME data. The DCE writes the DLME
+  data right after the image (`__drtm_dlme_start`), which memblock does not
+  cover; it is reserved right after `efi_init()`, the event log is copied out
+  in a late initcall and exposed as
+  `/sys/kernel/security/drtm/binary_event_log` (TCG2 crypto agile format,
+  like `binary_bios_measurements`);
+* `0021`: `arm-firme` (`CONFIG_ARM_FIRME_ATTEST`), a configfs-tsm report
+  provider for `FIRME_ATTEST_PAT_GET` (DEN0149, SMC 0xC4000408): the inblob
+  is the 32/48/64 byte challenge, the outblob the CBOR Platform Attestation
+  Token, read in shared buffer hunks (BUSY/OP_CONFLICT retried). Modelled on
+  the NVIDIA FIRME driver in NV-Kernels (which uses SiP FIDs).
 
-Build: `ARM64_DRTM=y` on top of the Debian config (CRCs still identical to
-Debian's), default policy `auto` (`drtm=off|auto|enforce` overrides).
+Build: `ARM64_DRTM=y ARM_FIRME_ATTEST=y` on top of the Debian config, default
+policy `auto` (`drtm=off|auto|enforce` overrides). `ARM_FIRME_ATTEST` selects
+`TSM_REPORTS` and makes `CONFIGFS_FS` built in (a module in Debian; the
+exports and CRCs stay the same and modprobe sees it as built in). The build
+script applies each patch of the directory once and lists them in
+`.extra-patches-applied`, so new patches go on an already built tree.
 
 ```sh
-SRC=linux-drtm EXTRA_CONFIG="ARM64_DRTM=y EFI_STUB_DRTM_DEFAULT_OFF=n EFI_STUB_DRTM_DEFAULT_AUTO=y" \
+SRC=linux-drtm EXTRA_CONFIG="ARM64_DRTM=y EFI_STUB_DRTM_DEFAULT_OFF=n EFI_STUB_DRTM_DEFAULT_AUTO=y ARM_FIRME_ATTEST=y" \
 	OUT_SUFFIX=.drtm scripts/build-debian-kernel.sh <work> <debian config>
 ```
 
@@ -556,7 +580,9 @@ Firmware: `PLAT_ENABLE_EL3_FTPM=1 PLAT_ENABLE_DRTM=1`.
 
 Expected: UEFI console `EFI stub: DRTM: interface version 1.0`; secure UART
 `DRTM service handler: dynamic launch` and
-`DRTM: fTPM PCR17-22 reset (D-CRTM, locality 4)`; kernel `DRTM: launch completed`;
+`DRTM: fTPM PCR17-22 reset (D-CRTM, locality 4)`; kernel
+`DRTM: event log of N bytes in securityfs drtm/binary_event_log`,
+`arm-firme: attestation service 1.0, PAT_GET ...` and `DRTM: launch completed`;
 PCR 17/18 (sha384) in `/sys/class/tpm/tpm0/pcr-sha384/17` and `18` no
 longer all `FF`/`00`.
 
@@ -603,7 +629,7 @@ one go, without root (the image is edited with `debugfs -w`):
 4. downloads the Debian source package from deb.debian.org, then the
    security archive, then snapshot.debian.org;
 5. applies `kernel/drtm-patches` and rebuilds the Image with `ARM64_DRTM=y`
-   (`build-debian-kernel.sh`);
+   and `ARM_FIRME_ATTEST=y` (`build-debian-kernel.sh`);
 6. checks the exported symbol CRCs against `Module.symvers` from the matching
    `linux-headers` package;
 7. writes the kernel and the guest scripts to `/root/drtm-poc` in the image.

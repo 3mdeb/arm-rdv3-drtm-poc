@@ -1,0 +1,477 @@
+From 3ad1782c51fbbb943926a33b607d2302352e3944 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 2 Dec 2026 17:12:04 +0100
+Subject: [PATCH 21/21] virt: coco: Add an Arm FIRME platform attestation token
+ provider
+
+The FIRME (Arm DEN0149) attestation service in EL3 returns the CCA
+Platform Attestation Token for a 32, 48 or 64 byte challenge through
+FIRME_ATTEST_PAT_GET. Expose it through configfs-tsm reports: the
+inblob is the challenge and the outblob is the token.
+
+The token is read in shared buffer sized hunks. BUSY and OP_CONFLICT
+are retried with a timeout, and the rest of an incomplete token is
+drained on error because EL3 refuses new requests until it is read out.
+
+Modelled on the NVIDIA FIRME guest driver from NV-Kernels.
+---
+ Documentation/ABI/testing/configfs-tsm  |   5 +
+ drivers/virt/coco/Kconfig               |   2 +
+ drivers/virt/coco/Makefile              |   1 +
+ drivers/virt/coco/arm-firme/Kconfig     |  13 +
+ drivers/virt/coco/arm-firme/Makefile    |   2 +
+ drivers/virt/coco/arm-firme/arm-firme.c | 375 ++++++++++++++++++++++++
+ 6 files changed, 398 insertions(+)
+ create mode 100644 drivers/virt/coco/arm-firme/Kconfig
+ create mode 100644 drivers/virt/coco/arm-firme/Makefile
+ create mode 100644 drivers/virt/coco/arm-firme/arm-firme.c
+
+diff --git a/Documentation/ABI/testing/configfs-tsm b/Documentation/ABI/testing/configfs-tsm
+index 534408b..e46f979 100644
+--- a/Documentation/ABI/testing/configfs-tsm
++++ b/Documentation/ABI/testing/configfs-tsm
+@@ -17,6 +17,11 @@ Description:
+ 		where the implementation is conveyed via the @provider
+ 		attribute.
+ 
++		When @provider is "arm_firme" @inblob must be 32, 48 or 64
++		bytes, the challenge of FIRME_ATTEST_PAT_GET in Arm DEN0149
++		FIRME, and this file contains the CBOR encoded Platform
++		Attestation Token.
++
+ What:		/sys/kernel/config/tsm/report/$name/auxblob
+ Date:		October, 2023
+ KernelVersion:	v6.7
+diff --git a/drivers/virt/coco/Kconfig b/drivers/virt/coco/Kconfig
+index d9ff676..8a7776a 100644
+--- a/drivers/virt/coco/Kconfig
++++ b/drivers/virt/coco/Kconfig
+@@ -9,6 +9,8 @@ config TSM_REPORTS
+ 
+ source "drivers/virt/coco/efi_secret/Kconfig"
+ 
++source "drivers/virt/coco/arm-firme/Kconfig"
++
+ source "drivers/virt/coco/pkvm-guest/Kconfig"
+ 
+ source "drivers/virt/coco/sev-guest/Kconfig"
+diff --git a/drivers/virt/coco/Makefile b/drivers/virt/coco/Makefile
+index b69c30c..bbdd78b 100644
+--- a/drivers/virt/coco/Makefile
++++ b/drivers/virt/coco/Makefile
+@@ -7,3 +7,4 @@ obj-$(CONFIG_EFI_SECRET)	+= efi_secret/
+ obj-$(CONFIG_ARM_PKVM_GUEST)	+= pkvm-guest/
+ obj-$(CONFIG_SEV_GUEST)		+= sev-guest/
+ obj-$(CONFIG_INTEL_TDX_GUEST)	+= tdx-guest/
++obj-$(CONFIG_ARM_FIRME_ATTEST)	+= arm-firme/
+diff --git a/drivers/virt/coco/arm-firme/Kconfig b/drivers/virt/coco/arm-firme/Kconfig
+new file mode 100644
+index 0000000..8d2f171
+--- /dev/null
++++ b/drivers/virt/coco/arm-firme/Kconfig
+@@ -0,0 +1,13 @@
++# SPDX-License-Identifier: GPL-2.0-only
++config ARM_FIRME_ATTEST
++	tristate "Arm FIRME platform attestation token driver"
++	depends on ARM64 && HAVE_ARM_SMCCC_DISCOVERY
++	select TSM_REPORTS
++	help
++	  Report provider for configfs-tsm that returns the Platform
++	  Attestation Token from the attestation service of the Arm Firmware
++	  Interfaces for Realm Management Extension (FIRME, DEN0149) in EL3.
++	  The inblob is the 32, 48 or 64 byte challenge and the outblob the
++	  CBOR encoded token.
++
++	  If you choose 'M' here, this module will be called arm-firme.
+diff --git a/drivers/virt/coco/arm-firme/Makefile b/drivers/virt/coco/arm-firme/Makefile
+new file mode 100644
+index 0000000..b9f2ebe
+--- /dev/null
++++ b/drivers/virt/coco/arm-firme/Makefile
+@@ -0,0 +1,2 @@
++# SPDX-License-Identifier: GPL-2.0-only
++obj-$(CONFIG_ARM_FIRME_ATTEST) += arm-firme.o
+diff --git a/drivers/virt/coco/arm-firme/arm-firme.c b/drivers/virt/coco/arm-firme/arm-firme.c
+new file mode 100644
+index 0000000..a3f5df1
+--- /dev/null
++++ b/drivers/virt/coco/arm-firme/arm-firme.c
+@@ -0,0 +1,375 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Platform Attestation Token (PAT) through the Arm FIRME attestation service
++ * (DEN0149), exposed as a configfs-tsm report provider:
++ *
++ *   mkdir /sys/kernel/config/tsm/report/r
++ *   cat challenge.bin > /sys/kernel/config/tsm/report/r/inblob
++ *   cat /sys/kernel/config/tsm/report/r/outblob > pat.cbor
++ *
++ * The challenge must be 32, 48 or 64 bytes. The outblob is the CBOR encoded
++ * platform token as produced by the platform's attestation firmware.
++ *
++ * Based on the NVIDIA FIRME guest driver in NV-Kernels.
++ */
++
++#define pr_fmt(fmt) "arm-firme: " fmt
++
++#include <linux/arm-smccc.h>
++#include <linux/bitfield.h>
++#include <linux/delay.h>
++#include <linux/gfp.h>
++#include <linux/init.h>
++#include <linux/jiffies.h>
++#include <linux/kernel.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/sched/signal.h>
++#include <linux/sizes.h>
++#include <linux/slab.h>
++#include <linux/tsm.h>
++
++/* SMC64 Standard Secure Service calls 0x400 - 0x412 */
++#define FIRME_FID(fnum)							\
++	ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL, ARM_SMCCC_SMC_64,	\
++			   ARM_SMCCC_OWNER_STANDARD, 0x400 + (fnum))
++
++#define FIRME_SERVICE_VERSION		FIRME_FID(0x0)
++#define FIRME_SERVICE_FEATURES		FIRME_FID(0x1)
++#define FIRME_ATTEST_PAT_GET		FIRME_FID(0x8)
++
++/* Service IDs */
++#define FIRME_BASE_ID			0
++#define FIRME_ATTESTATION_ID		4
++
++#define FIRME_VERSION_MAJOR		GENMASK(30, 16)
++#define FIRME_VERSION_MINOR		GENMASK(15, 0)
++
++/* Base service feature register 1 */
++#define FIRME_BASE_MIN_SH_BUF_SZ	GENMASK_ULL(1, 0)
++#define  FIRME_BASE_MIN_SH_BUF_4K	0
++#define  FIRME_BASE_MIN_SH_BUF_64K	1
++#define  FIRME_BASE_MIN_SH_BUF_16K	2
++#define FIRME_BASE_MAX_SH_BUF_PG_CNT	GENMASK_ULL(15, 2)
++#define FIRME_BASE_SERVICE_BIT(id)	BIT_ULL(16 + (id) - 1)
++
++/* Attestation service feature registers 0 and 1 */
++#define FIRME_ATTEST_PAT_GET_BIT	BIT_ULL(0)
++#define FIRME_ATTEST_MAX_PAT_PG_CNT	GENMASK_ULL(7, 0)
++
++/* Return codes */
++#define FIRME_SUCCESS			0
++#define FIRME_NOT_SUPPORTED		-1
++#define FIRME_INVALID_PARAMETERS	-2
++#define FIRME_ABORTED			-3
++#define FIRME_INCOMPLETE		-4
++#define FIRME_DENIED			-5
++#define FIRME_BUSY			-6
++#define FIRME_OP_CONFLICT		-7
++#define FIRME_EXISTS			-8
++#define FIRME_NO_ENTRY			-9
++#define FIRME_NO_MEMORY			-10
++#define FIRME_BAD_DATA			-11
++
++/* Upper bound for a token, a CCA platform token is around 1-2 KiB */
++#define FIRME_PAT_MAX_SIZE		SZ_64K
++/* Retry budget for BUSY and OP_CONFLICT, the RSE can be slow on the FVP */
++#define FIRME_RETRY_TIMEOUT_MS		30000
++#define FIRME_RETRY_DELAY_MS		10
++
++static struct {
++	/* serialises PAT_GET requests, EL3 handles one at a time */
++	struct mutex lock;
++	void *buf;		/* shared buffer, one FIRME page */
++	size_t buf_size;
++	unsigned int buf_order;
++} firme;
++
++static int firme_to_errno(long ret)
++{
++	switch (ret) {
++	case FIRME_SUCCESS:
++		return 0;
++	case FIRME_NOT_SUPPORTED:
++		return -EOPNOTSUPP;
++	case FIRME_INVALID_PARAMETERS:
++	case FIRME_BAD_DATA:
++		return -EINVAL;
++	case FIRME_DENIED:
++		return -EACCES;
++	case FIRME_BUSY:
++	case FIRME_OP_CONFLICT:
++		return -EBUSY;
++	case FIRME_NO_MEMORY:
++		return -ENOMEM;
++	default:
++		return -EIO;
++	}
++}
++
++static long firme_pat_get(size_t challenge_size, size_t *written,
++			  size_t *remaining)
++{
++	struct arm_smccc_res res;
++
++	/*
++	 * The challenge is read from, and the token written to, offset 0 of
++	 * the buffer. Page count 0 encodes one FIRME page.
++	 */
++	arm_smccc_1_1_invoke(FIRME_ATTEST_PAT_GET, virt_to_phys(firme.buf),
++			     0, 0, challenge_size, &res);
++	*written = res.a1;
++	*remaining = (long)res.a0 == FIRME_INCOMPLETE ? res.a2 : 0;
++	return (long)res.a0;
++}
++
++static int firme_report_new(struct tsm_report *report, void *data)
++{
++	struct tsm_desc *desc = &report->desc;
++	unsigned long deadline;
++	unsigned int hunks;
++	size_t challenge_size = desc->inblob_len;
++	size_t written, remaining, total = 0, pos = 0;
++	u8 *token = NULL;
++	long ret;
++	int err;
++
++	if (challenge_size != 32 && challenge_size != 48 &&
++	    challenge_size != 64) {
++		pr_debug("challenge must be 32, 48 or 64 bytes, not %zu\n",
++			 challenge_size);
++		return -EINVAL;
++	}
++
++	guard(mutex)(&firme.lock);
++
++	deadline = jiffies + msecs_to_jiffies(FIRME_RETRY_TIMEOUT_MS);
++	for (;;) {
++		/* A new request carries the challenge, a continuation none */
++		if (challenge_size)
++			memcpy(firme.buf, desc->inblob, challenge_size);
++
++		ret = firme_pat_get(challenge_size, &written, &remaining);
++
++		if (ret == FIRME_BUSY || ret == FIRME_OP_CONFLICT) {
++			/*
++			 * BUSY: another request is active, retry ours.
++			 * OP_CONFLICT: our request is pending in the
++			 * attestation firmware, continue it without a
++			 * challenge.
++			 */
++			if (ret == FIRME_OP_CONFLICT)
++				challenge_size = 0;
++			if (time_after(jiffies, deadline)) {
++				pr_err("PAT_GET timed out (%ld)\n", ret);
++				err = -ETIMEDOUT;
++				goto out;
++			}
++			/* Only give up while EL3 has no request of ours */
++			if (challenge_size && fatal_signal_pending(current)) {
++				err = -EINTR;
++				goto out;
++			}
++			msleep(FIRME_RETRY_DELAY_MS);
++			continue;
++		}
++
++		if (ret != FIRME_SUCCESS && ret != FIRME_INCOMPLETE) {
++			pr_err("PAT_GET failed: %ld\n", ret);
++			err = firme_to_errno(ret);
++			goto out;
++		}
++
++		challenge_size = 0;
++
++		if (!token) {
++			if (check_add_overflow(written, remaining, &total) ||
++			    !total || total > FIRME_PAT_MAX_SIZE) {
++				pr_err("bad PAT size %zu + %zu\n", written,
++				       remaining);
++				err = -EIO;
++				goto drain;
++			}
++			token = kvmalloc(total, GFP_KERNEL);
++			if (!token) {
++				err = -ENOMEM;
++				goto drain;
++			}
++		}
++
++		if (written > firme.buf_size || written > total - pos ||
++		    remaining != total - pos - written) {
++			pr_err("inconsistent PAT hunk: %zu bytes at %zu of %zu, %zu left\n",
++			       written, pos, total, remaining);
++			err = -EIO;
++			goto drain;
++		}
++		memcpy(token + pos, firme.buf, written);
++		pos += written;
++
++		if (ret == FIRME_SUCCESS) {
++			if (pos != total) {
++				err = -EIO;
++				goto out;
++			}
++			break;
++		}
++		if (!written) {
++			/* no progress, avoid looping forever */
++			err = -EIO;
++			goto drain;
++		}
++	}
++
++	report->outblob = token;
++	report->outblob_len = total;
++	return 0;
++
++drain:
++	/*
++	 * EL3 keeps an incomplete request active and refuses new ones with
++	 * BUSY until it is read out. Discard the rest of the token.
++	 */
++	for (hunks = 0; ret == FIRME_INCOMPLETE && remaining &&
++	     hunks < FIRME_PAT_MAX_SIZE / SZ_4K; hunks++)
++		ret = firme_pat_get(0, &written, &remaining);
++out:
++	kvfree(token);
++	return err;
++}
++
++static bool firme_report_attr_visible(int n)
++{
++	switch (n) {
++	case TSM_REPORT_GENERATION:
++	case TSM_REPORT_PROVIDER:
++		return true;
++	}
++	return false;
++}
++
++static bool firme_report_bin_attr_visible(int n)
++{
++	switch (n) {
++	case TSM_REPORT_INBLOB:
++	case TSM_REPORT_OUTBLOB:
++		return true;
++	}
++	return false;
++}
++
++static const struct tsm_ops firme_tsm_ops = {
++	.name = KBUILD_MODNAME,
++	.report_new = firme_report_new,
++	.report_attr_visible = firme_report_attr_visible,
++	.report_bin_attr_visible = firme_report_bin_attr_visible,
++};
++
++static int firme_features(u8 id, u8 reg, u64 *val)
++{
++	struct arm_smccc_res res;
++
++	arm_smccc_1_1_invoke(FIRME_SERVICE_FEATURES, id, reg, &res);
++	if ((long)res.a0 != FIRME_SUCCESS)
++		return firme_to_errno(res.a0);
++	*val = res.a1;
++	return 0;
++}
++
++static int firme_probe(void)
++{
++	struct arm_smccc_res res;
++	u64 base1, attest0, attest1;
++	u32 version;
++	int ret;
++
++	if (arm_smccc_1_1_get_conduit() == SMCCC_CONDUIT_NONE)
++		return -ENODEV;
++
++	arm_smccc_1_1_invoke(FIRME_SERVICE_VERSION, FIRME_BASE_ID, &res);
++	version = res.a0;
++	if (version & BIT(31))
++		return -ENODEV;
++	pr_debug("base service version %lu.%lu\n",
++		 FIELD_GET(FIRME_VERSION_MAJOR, version),
++		 FIELD_GET(FIRME_VERSION_MINOR, version));
++
++	ret = firme_features(FIRME_BASE_ID, 1, &base1);
++	if (ret)
++		return ret;
++	if (!(base1 & FIRME_BASE_SERVICE_BIT(FIRME_ATTESTATION_ID)))
++		return -ENODEV;
++
++	arm_smccc_1_1_invoke(FIRME_SERVICE_VERSION, FIRME_ATTESTATION_ID, &res);
++	version = res.a0;
++	if (version & BIT(31))
++		return -ENODEV;
++
++	ret = firme_features(FIRME_ATTESTATION_ID, 0, &attest0);
++	if (ret)
++		return ret;
++	if (!(attest0 & FIRME_ATTEST_PAT_GET_BIT))
++		return -ENODEV;
++	if (firme_features(FIRME_ATTESTATION_ID, 1, &attest1))
++		attest1 = 0;
++
++	/* A FIRME page is the minimum shared buffer size */
++	switch (FIELD_GET(FIRME_BASE_MIN_SH_BUF_SZ, base1)) {
++	case FIRME_BASE_MIN_SH_BUF_4K:
++		firme.buf_size = SZ_4K;
++		break;
++	case FIRME_BASE_MIN_SH_BUF_16K:
++		firme.buf_size = SZ_16K;
++		break;
++	case FIRME_BASE_MIN_SH_BUF_64K:
++		firme.buf_size = SZ_64K;
++		break;
++	default:
++		return -ENODEV;
++	}
++
++	/* Naturally aligned, so FIRME page aligned */
++	firme.buf_order = get_order(firme.buf_size);
++	firme.buf = (void *)__get_free_pages(GFP_KERNEL | __GFP_ZERO,
++					     firme.buf_order);
++	if (!firme.buf)
++		return -ENOMEM;
++
++	pr_info("attestation service %lu.%lu, PAT_GET with a %zu byte buffer, PAT up to %llu pages\n",
++		FIELD_GET(FIRME_VERSION_MAJOR, version),
++		FIELD_GET(FIRME_VERSION_MINOR, version), firme.buf_size,
++		FIELD_GET(FIRME_ATTEST_MAX_PAT_PG_CNT, attest1));
++	return 0;
++}
++
++static int __init firme_init(void)
++{
++	int ret;
++
++	mutex_init(&firme.lock);
++	ret = firme_probe();
++	if (ret)
++		return ret == -ENODEV ? 0 : ret;
++
++	ret = tsm_register(&firme_tsm_ops, NULL);
++	if (ret) {
++		pr_err("cannot register the TSM report provider: %d\n", ret);
++		free_pages((unsigned long)firme.buf, firme.buf_order);
++		firme.buf = NULL;
++	}
++	return ret;
++}
++module_init(firme_init);
++
++static void __exit firme_exit(void)
++{
++	if (!firme.buf)
++		return;
++	tsm_unregister(&firme_tsm_ops);
++	free_pages((unsigned long)firme.buf, firme.buf_order);
++}
++module_exit(firme_exit);
++
++MODULE_DESCRIPTION("Arm FIRME Platform Attestation Token report provider");
++MODULE_LICENSE("GPL");
+-- 
+2.55.0
+

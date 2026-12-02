@@ -497,9 +497,14 @@ def cmd_verify(args):
         check(quoted.get(key) == bytes.fromhex(value),
               "PCR %s equals its reference value" % pcr)
 
-    if args.event_log:
+    event_log = args.event_log
+    if not event_log and os.path.exists(os.path.join(args.dir,
+                                                     "drtm-event-log.bin")):
+        event_log = os.path.join(args.dir, "drtm-event-log.bin")
+    if event_log:
         print("DRTM Event Log")
-        events = parse_event_log(read(args.event_log))
+        info("from %s" % event_log)
+        events = parse_event_log(read(event_log))
         info("%u events" % len(events))
         values = replay(events, TPM_ALG_SHA384, [17, 18])
         for pcr in (17, 18):
@@ -654,7 +659,8 @@ def main():
     p.add_argument("nonce")
     p.add_argument("--ca", help="EK CA certificate (PEM)")
     p.add_argument("--secret", help="secret from make-credential")
-    p.add_argument("--event-log", help="DRTM Event Log (TCG2 format)")
+    p.add_argument("--event-log", help="DRTM Event Log (TCG2 format, "
+                   "default: <dir>/drtm-event-log.bin from the kernel)")
     p.add_argument("--ref-pcr", action="append", metavar="PCR=HEX",
                    help="reference SHA-384 value of a quoted PCR")
     p.add_argument("--pat", help="platform attestation token "

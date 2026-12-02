@@ -48,9 +48,22 @@ docker run --rm -v "$WORK:/work" ${PATCHES:+-v "$PATCHES:/patches:ro"} \
 	fi
 	cd $SRC
 
-	if [ -d /patches ] && [ ! -f .extra-patches-applied ]; then
-		for p in /patches/*.patch; do patch -p1 < "$p"; done
+	# Apply each patch once, .extra-patches-applied lists the applied
+	# ones. An empty list is from a tree that got the whole series at
+	# once, when it ended with 0019.
+	if [ -d /patches ]; then
+		if [ -f .extra-patches-applied ] && [ ! -s .extra-patches-applied ]; then
+			for p in /patches/00[01][0-9]-*.patch; do
+				basename "$p"
+			done > .extra-patches-applied
+		fi
 		touch .extra-patches-applied
+		for p in /patches/*.patch; do
+			n=$(basename "$p")
+			grep -qxF "$n" .extra-patches-applied && continue
+			patch -p1 --no-backup-if-mismatch < "$p"
+			echo "$n" >> .extra-patches-applied
+		done
 	fi
 
 	cp /work/config-$KREL .config

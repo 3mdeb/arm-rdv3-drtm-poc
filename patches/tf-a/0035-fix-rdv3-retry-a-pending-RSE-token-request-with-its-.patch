@@ -1,0 +1,73 @@
+From b6aa8c8971b20b62065ad1c4f65051c0c683a180 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 2 Dec 2026 17:13:20 +0100
+Subject: [PATCH] fix(rdv3): retry a pending RSE token request with its
+ challenge
+
+When the RSE returns PSA_OPERATION_INCOMPLETE, PAT_GET returns
+FIRME_OP_CONFLICT and the caller continues the request with a zero
+challenge size. The retry passed that empty challenge to the RSE
+instead of the one of the request. Keep the challenge of the request
+and use it for the retries.
+---
+ .../platform/rdv3/rdv3_plat_attest_token.c     | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_plat_attest_token.c b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_plat_attest_token.c
+index 98ab669cd..216091892 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_plat_attest_token.c
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_plat_attest_token.c
+@@ -11,6 +11,7 @@
+ 
+ #include <cca_attestation.h>
+ #include <common/debug.h>
++#include <common/sha_common_macros.h>
+ #include <delegated_attestation.h>
+ #include <initial_attestation.h>
+ #include <lib/gpt_rme/gpc_fault.h>
+@@ -28,6 +29,9 @@ static uint8_t platform_token_buf[PLAT_ARM_MAX_TOKEN_SIZE];
+ static uint64_t platform_token_offset;
+ static size_t platform_token_len;
+ static bool rse_request_pending;
++/* Challenge of the current request, the RSE call is redone with it */
++static uint8_t pending_challenge[SHA512_DIGEST_SIZE];
++static size_t pending_challenge_size;
+ 
+ typedef struct {
+ 	spinlock_t lock;
+@@ -113,20 +117,30 @@ int32_t firme_attest_plat_get_token(firme_instance_e instance,
+ 	 * continue returning chunks from the current staged token.
+ 	 */
+ 	if (challenge_size != 0U) {
++		if (challenge_size > sizeof(pending_challenge)) {
++			return FIRME_INVALID_PARAMETERS;
++		}
+ 		platform_token_len = 0U;
+ 		platform_token_offset = 0U;
+ 		rse_request_pending = false;
++		(void)memcpy(pending_challenge, (const void *)challenge,
++			     challenge_size);
++		pending_challenge_size = challenge_size;
+ 	}
+ 
++	/*
++	 * After FIRME_OP_CONFLICT the caller continues without a challenge,
++	 * the RSE call is retried with the one of the request.
++	 */
+ 	if ((challenge_size != 0U) || rse_request_pending) {
+ 		if (instance == FIRME_REALM) {
+ 			ret = rse_delegated_attest_get_token(
+-				(const uint8_t *)challenge, challenge_size,
++				pending_challenge, pending_challenge_size,
+ 				platform_token_buf, sizeof(platform_token_buf),
+ 				&platform_token_len);
+ 		} else {
+ 			ret = rse_initial_attest_get_token(
+-				(const uint8_t *)challenge, challenge_size,
++				pending_challenge, pending_challenge_size,
+ 				platform_token_buf, sizeof(platform_token_buf),
+ 				&platform_token_len);
+ 		}
+-- 
+2.55.0
+

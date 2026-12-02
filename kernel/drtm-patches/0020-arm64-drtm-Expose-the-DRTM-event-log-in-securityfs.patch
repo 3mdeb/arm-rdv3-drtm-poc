@@ -1,0 +1,268 @@
+From 88cb0732083cc0cf685710a31c7dede5c5ee8346 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 2 Dec 2026 17:12:04 +0100
+Subject: [PATCH 20/21] arm64: drtm: Expose the DRTM event log in securityfs
+
+The DCE writes the DLME data (DEN0113 v1.4B section 3.15) right after
+the kernel image, at __drtm_dlme_start. It holds the TCG event log of
+the dynamic launch, which a verifier needs to replay PCR 17 and 18 and
+check them against a TPM quote.
+
+memblock only reserves the image up to _end, so reserve the DLME data
+right after efi_init(), once the header is checked. A late initcall
+copies the event log out, gives the DLME data back to the page
+allocator and exposes the log as
+/sys/kernel/security/drtm/binary_event_log.
+---
+ Documentation/ABI/testing/securityfs-drtm |  10 ++
+ arch/arm64/include/asm/drtm.h             |  29 +++++
+ arch/arm64/kernel/drtm.c                  | 146 ++++++++++++++++++++++
+ arch/arm64/kernel/setup.c                 |   3 +
+ 4 files changed, 188 insertions(+)
+ create mode 100644 Documentation/ABI/testing/securityfs-drtm
+
+diff --git a/Documentation/ABI/testing/securityfs-drtm b/Documentation/ABI/testing/securityfs-drtm
+new file mode 100644
+index 0000000..ba7e4f4
+--- /dev/null
++++ b/Documentation/ABI/testing/securityfs-drtm
+@@ -0,0 +1,10 @@
++What:		/sys/kernel/security/drtm/binary_event_log
++Date:		December 2026
++Contact:	linux-arm-kernel@lists.infradead.org
++Description:
++		(RO) The TCG event log of the Arm DRTM (DEN0113) dynamic
++		launch of this kernel, as the DCE wrote it to the DLME data.
++		It is in the TCG2 crypto agile format of
++		tpm0/binary_bios_measurements and covers the DRTM PCRs 17
++		and 18, so a verifier can replay them against a TPM quote.
++		Only present after a DRTM launch.
+diff --git a/arch/arm64/include/asm/drtm.h b/arch/arm64/include/asm/drtm.h
+index e47787d..7aae615 100644
+--- a/arch/arm64/include/asm/drtm.h
++++ b/arch/arm64/include/asm/drtm.h
+@@ -340,5 +340,34 @@ static_assert(offsetof(struct arm64_drtm_handoff, drtm_enabled) ==
+ 
+ extern struct arm64_drtm_handoff arm64_drtm_handoff;
+ 
++/*
++ * v1.4B section 3.15 "DLME data", Table 14 "DLME data header". The DCE writes
++ * the header and the tables it describes at the DLME Data Offset, which is
++ * __drtm_dlme_start. The tables follow the header in field order.
++ */
++struct arm_drtm_dlme_data_header {
++	__le16 version;
++	__le16 this_hdr_size;
++	u8 reserved[4];
++	__le64 dlme_data_size;
++	__le64 dlme_prot_regions_size;
++	__le64 dlme_addr_map_size;
++	__le64 dlme_tpm_log_size;
++	__le64 dlme_tcb_hashes_table_size;
++	__le64 dlme_acpi_tables_region_size;
++	__le64 dlme_impdef_region_size;
++} __packed;
++static_assert(sizeof(struct arm_drtm_dlme_data_header) == 64);
++
++#define ARM_DRTM_DLME_DATA_VERSION		1
++
++extern char __drtm_dlme_start[];
++
++#ifdef CONFIG_ARM64_DRTM
++void __init arm64_drtm_reserve_dlme_data(void);
++#else
++static inline void arm64_drtm_reserve_dlme_data(void) { }
++#endif
++
+ #endif /* !__ASSEMBLY__ */
+ #endif /* __ASM_DRTM_H */
+diff --git a/arch/arm64/kernel/drtm.c b/arch/arm64/kernel/drtm.c
+index 6062980..f14cd57 100644
+--- a/arch/arm64/kernel/drtm.c
++++ b/arch/arm64/kernel/drtm.c
+@@ -3,15 +3,161 @@
+  *
+  * Support functions for ARM DEN 0113 "DRTM Architecture for Arm"
+  */
++#define pr_fmt(fmt) "DRTM: " fmt
++
+ #include <linux/bug.h>
+ #include <linux/efi.h>
++#include <linux/fs.h>
+ #include <linux/init.h>
++#include <linux/io.h>
++#include <linux/memblock.h>
++#include <linux/overflow.h>
+ #include <linux/printk.h>
++#include <linux/security.h>
++#include <linux/sizes.h>
++#include <linux/slab.h>
+ 
+ #include <asm/drtm.h>
++#include <asm/early_ioremap.h>
++#include <asm/sections.h>
+ 
+ struct arm64_drtm_handoff arm64_drtm_handoff __efi_data_handoff;
+ 
++/*
++ * Upper bound for the DLME data. TF-A uses a few pages, the spec has no
++ * limit; this only rejects a corrupted header.
++ */
++#define ARM64_DRTM_DLME_DATA_MAX	SZ_64M
++
++static phys_addr_t dlme_data_pa __initdata;
++static size_t dlme_data_size __initdata;
++
++/*
++ * The DCE writes the DLME data (v1.4B section 3.15) right after the kernel
++ * image, at __drtm_dlme_start. memblock only covers the image up to _end, so
++ * reserve the DLME data before the first memblock allocation can reuse it.
++ */
++void __init arm64_drtm_reserve_dlme_data(void)
++{
++	struct arm_drtm_dlme_data_header *hdr;
++	phys_addr_t pa = __pa_symbol(__drtm_dlme_start);
++	u16 version, hdr_size;
++	u64 size;
++
++	if (!arm64_drtm_handoff.drtm_enabled)
++		return;
++
++	hdr = early_memremap(pa, sizeof(*hdr));
++	if (!hdr) {
++		pr_err("cannot map the DLME data at %pa\n", &pa);
++		return;
++	}
++	version = le16_to_cpu(hdr->version);
++	hdr_size = le16_to_cpu(hdr->this_hdr_size);
++	size = le64_to_cpu(hdr->dlme_data_size);
++	early_memunmap(hdr, sizeof(*hdr));
++
++	if (version != ARM_DRTM_DLME_DATA_VERSION || hdr_size < sizeof(*hdr) ||
++	    size < hdr_size || size > ARM64_DRTM_DLME_DATA_MAX) {
++		pr_err("invalid DLME data header at %pa (version %u, header %u, size %llu)\n",
++		       &pa, version, hdr_size, size);
++		return;
++	}
++
++	memblock_reserve(pa, PAGE_ALIGN(size));
++	dlme_data_pa = pa;
++	dlme_data_size = size;
++	pr_info("DLME data at %pa, %zu bytes\n", &dlme_data_pa, dlme_data_size);
++}
++
++/* The DRTM TCG event log written by the DCE, see v1.4B section 3.15.4 */
++static void *drtm_event_log;
++static size_t drtm_event_log_size;
++
++static ssize_t drtm_event_log_read(struct file *file, char __user *buf,
++				   size_t count, loff_t *ppos)
++{
++	return simple_read_from_buffer(buf, count, ppos, drtm_event_log,
++				       drtm_event_log_size);
++}
++
++static const struct file_operations drtm_event_log_fops = {
++	.owner = THIS_MODULE,
++	.read = drtm_event_log_read,
++	.llseek = default_llseek,
++};
++
++/*
++ * Copy the event log out of the DLME data, give the DLME data back to the
++ * page allocator and expose the log as
++ * /sys/kernel/security/drtm/binary_event_log, in the TCG2 crypto agile format
++ * of TPM2 binary_bios_measurements.
++ */
++static int __init arm64_drtm_event_log_init(void)
++{
++	struct arm_drtm_dlme_data_header *hdr;
++	struct dentry *dir, *file;
++	u64 off, log_size;
++	void *data;
++	int ret = 0;
++
++	if (!dlme_data_size)
++		return 0;
++
++	data = memremap(dlme_data_pa, dlme_data_size, MEMREMAP_WB);
++	if (!data) {
++		pr_err("cannot map the DLME data\n");
++		return -ENOMEM;
++	}
++	hdr = data;
++
++	/* The tables come in header field order, the log is the third one */
++	log_size = le64_to_cpu(hdr->dlme_tpm_log_size);
++	if (check_add_overflow((u64)le16_to_cpu(hdr->this_hdr_size),
++			       le64_to_cpu(hdr->dlme_prot_regions_size), &off) ||
++	    check_add_overflow(off, le64_to_cpu(hdr->dlme_addr_map_size), &off) ||
++	    off > dlme_data_size || log_size > dlme_data_size - off) {
++		pr_err("DLME data tables exceed the DLME data size %zu\n",
++		       dlme_data_size);
++		ret = -EINVAL;
++	} else if (!log_size) {
++		pr_warn("no event log in the DLME data\n");
++	} else {
++		drtm_event_log = kmemdup(data + off, log_size, GFP_KERNEL);
++		if (drtm_event_log)
++			drtm_event_log_size = log_size;
++		else
++			ret = -ENOMEM;
++	}
++
++	memunmap(data);
++	memblock_free_late(dlme_data_pa, PAGE_ALIGN(dlme_data_size));
++	if (!drtm_event_log)
++		return ret;
++
++	dir = securityfs_create_dir("drtm", NULL);
++	if (IS_ERR(dir)) {
++		ret = PTR_ERR(dir);
++		goto err;
++	}
++	file = securityfs_create_file("binary_event_log", 0440, dir, NULL,
++				      &drtm_event_log_fops);
++	if (IS_ERR(file)) {
++		securityfs_remove(dir);
++		ret = PTR_ERR(file);
++		goto err;
++	}
++	pr_info("event log of %zu bytes in securityfs drtm/binary_event_log\n",
++		drtm_event_log_size);
++	return 0;
++
++err:
++	pr_err("cannot create securityfs drtm/binary_event_log: %d\n", ret);
++	return ret;
++}
++/* securityfs is a core_initcall, the unprotect below is late_initcall_sync */
++late_initcall(arm64_drtm_event_log_init);
++
+ static int __init arm64_drtm_unprotect_memory(void)
+ {
+ 	s64 status;
+diff --git a/arch/arm64/kernel/setup.c b/arch/arm64/kernel/setup.c
+index 8185979..fc5f48f 100644
+--- a/arch/arm64/kernel/setup.c
++++ b/arch/arm64/kernel/setup.c
+@@ -38,6 +38,7 @@
+ #include <asm/cpu.h>
+ #include <asm/cputype.h>
+ #include <asm/daifflags.h>
++#include <asm/drtm.h>
+ #include <asm/elf.h>
+ #include <asm/cpufeature.h>
+ #include <asm/cpu_ops.h>
+@@ -322,6 +323,8 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
+ 
+ 	xen_early_init();
+ 	efi_init();
++	/* Before anything can allocate the DRTM data past _end */
++	arm64_drtm_reserve_dlme_data();
+ 
+ 	if (!efi_enabled(EFI_BOOT)) {
+ 		if ((u64)_text % MIN_KIMG_ALIGN)
+-- 
+2.55.0
+
