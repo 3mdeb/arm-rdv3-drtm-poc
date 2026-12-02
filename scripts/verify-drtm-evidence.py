@@ -36,6 +36,7 @@ import base64
 import io
 import hashlib
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -566,7 +567,14 @@ EVIDENCE_END = "-----END DRTM-POC EVIDENCE-----"
 def cmd_import(args):
     with open(args.log, "rb") as f:
         text = f.read().decode("ascii", "replace")
-    lines = [ln.strip("\r\n\t ") for ln in text.split("\n")]
+    # Drop terminal control sequences (bash prints ESC[?2004l before the
+    # output of a command) and keep what a CR left visible on each line
+    text = re.sub(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|[@-Z\\-_])", "", text)
+    lines = []
+    for ln in text.split("\n"):
+        parts = [p.strip("\t ") for p in ln.split("\r")]
+        parts = [p for p in parts if p]
+        lines.append(parts[-1] if parts else "")
     # The last block: the BEGIN line printed by the script, not one in an
     # echoed command line
     begins = [i for i, ln in enumerate(lines) if ln == EVIDENCE_BEGIN]
