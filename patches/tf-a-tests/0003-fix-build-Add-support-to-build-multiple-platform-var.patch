@@ -1,0 +1,33 @@
+From ff3bdceba35553b48a6abb9b7294d75d7f94bfde Mon Sep 17 00:00:00 2001
+From: Jerry Wang <Jerry.Wang4@arm.com>
+Date: Fri, 13 Dec 2024 20:28:52 +0000
+Subject: [PATCH 3/3] fix(build): Add support to build multiple platform
+ variants
+
+A new parameter "TF_A_PLATFORM_VARIANT" was introduced in TF-A that
+allows retaining the build of multiple platform variants. This change
+reserves the same support in TFTF by overriding "BUILD_PLAT" parameter
+in RDV3 platform makefile.
+
+Change-Id: I8fd09be7444f40a0407c4ffe96be38984bdef149
+Signed-off-by: Jerry Wang <Jerry.Wang4@arm.com>
+---
+ plat/arm/neoverse_rd/platform/rdv3/platform.mk | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/plat/arm/neoverse_rd/platform/rdv3/platform.mk b/plat/arm/neoverse_rd/platform/rdv3/platform.mk
+index 3fd2cd2a..9f1242f0 100644
+--- a/plat/arm/neoverse_rd/platform/rdv3/platform.mk
++++ b/plat/arm/neoverse_rd/platform/rdv3/platform.mk
+@@ -14,6 +14,8 @@ PLAT_TESTS_SKIP_LIST	:=	plat/arm/neoverse_rd/platform/rdv3/tests_to_skip.txt
+ 
+ RD_V3_VARIANTS		:=	0
+ 
++override BUILD_PLAT		:=	${BUILD_BASE}/${PLAT}/${NRD_PLATFORM_VARIANT}/${BUILD_TYPE}
++
+ ifneq ($(NRD_PLATFORM_VARIANT), \
+   $(filter $(NRD_PLATFORM_VARIANT),$(RD_V3_VARIANTS)))
+   $(error "NRD_PLATFORM_VARIANT for RD-V3 should be 0, currently \
+-- 
+2.55.0
+

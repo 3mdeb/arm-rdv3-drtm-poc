@@ -1,0 +1,41 @@
+From f24512afa75a6c71626d35a238243fd9215c2d12 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Tue, 1 Dec 2026 17:07:00 +0100
+Subject: [PATCH 29/30] fix(rdv3): enable FIRME attestation with RMM
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+ENABLE_RMM enables FIRME_SUPPORT in the top level Makefile, after the
+platform Makefile is included. With only ENABLE_RMM=1 set, as the
+RD-INFRA build scripts do, FIRME_SUPPORT_ATTESTATION stayed 0 and
+FIRME_ATTEST_PAT_GET was not built.
+
+Enable FIRME_SUPPORT_ATTESTATION when either ENABLE_RMM or FIRME_SUPPORT
+is set, as commit 34b421bb3 ("fix(fvp): enable FIRME attestation with
+RMM") does for the FVP.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ plat/arm/board/neoverse_rd/platform/rdv3/platform.mk | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk b/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
+index baf601ad3..dc1fc3982 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
+@@ -90,8 +90,9 @@ endif
+ # RD-V3 uses MHUv3
+ PLAT_MHU := MHUv3
+ 
+-# RD-V3 supports attestation
+-ifeq (${FIRME_SUPPORT},1)
++# RD-V3 supports attestation. ENABLE_RMM enables FIRME_SUPPORT after the
++# platform Makefile is included, so check both options here.
++ifneq ($(filter 1,${ENABLE_RMM} ${FIRME_SUPPORT}),)
+     FIRME_SUPPORT_ATTESTATION	:= 1
+ endif
+ 
+-- 
+2.55.0
+

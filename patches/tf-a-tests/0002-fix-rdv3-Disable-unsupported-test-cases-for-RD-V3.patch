@@ -1,0 +1,37 @@
+From 30cd555f0d71cc1b429549a0139569bdde0325ff Mon Sep 17 00:00:00 2001
+From: Jerry Wang <Jerry.Wang4@arm.com>
+Date: Tue, 17 Dec 2024 00:31:54 +0000
+Subject: [PATCH 2/3] fix(rdv3): Disable unsupported test cases for RD-V3
+
+TFTF upstream has recently introduced new test cases. Some of these
+tests are not currently supported on RD-V3. Temporarily disabling
+the tests.
+
+Signed-off-by: Jerry Wang <Jerry.Wang4@arm.com>
+Change-Id: I00a6317f0ab7a2171056e504c99c9944a1a3157b
+---
+ plat/arm/neoverse_rd/platform/rdv3/tests_to_skip.txt | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/plat/arm/neoverse_rd/platform/rdv3/tests_to_skip.txt b/plat/arm/neoverse_rd/platform/rdv3/tests_to_skip.txt
+index d5904e82..15ddf413 100644
+--- a/plat/arm/neoverse_rd/platform/rdv3/tests_to_skip.txt
++++ b/plat/arm/neoverse_rd/platform/rdv3/tests_to_skip.txt
+@@ -16,4 +16,11 @@ CPU extensions/Use trace buffer control Registers
+ CPU extensions/Use trace filter control Registers
+ CPU extensions/Use branch record buffer control registers
+ 
+-Framework Validation
+\ No newline at end of file
++Framework Validation
++
++# The following test cases are not currently supported on RD-V3
++CPU extensions/LS64 support
++CPU extensions/LS64-ACCDATA support
++Realm payload at EL1/PCI DOE Discovery
++Realm payload at EL1/SPDM Get Version
++Realm payload at EL1/Invoke RMI PDEV calls 
+\ No newline at end of file
+-- 
+2.55.0
+

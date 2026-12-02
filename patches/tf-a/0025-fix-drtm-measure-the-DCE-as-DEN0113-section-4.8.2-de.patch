@@ -1,7 +1,7 @@
-From 210edaaac58675fe1ebefe028b9debbae5f204ff Mon Sep 17 00:00:00 2001
+From 75ae975757e192261e4158a12651f086e4f6ddf7 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Iwanicki?= <michal.iwanicki@3mdeb.com>
 Date: Wed, 28 Oct 2026 15:15:17 +0100
-Subject: [PATCH 25/28] fix(drtm): measure the DCE as DEN0113 section 4.8.2
+Subject: [PATCH 25/30] fix(drtm): measure the DCE as DEN0113 section 4.8.2
  defines
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

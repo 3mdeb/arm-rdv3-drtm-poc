@@ -145,6 +145,26 @@ with build and test steps).
   the SHA-384 bank equals the expected replay, SHA-256 stays zero, and a bad
   size or unallocated bank is rejected.
 
+### 1.6 FIRME attestation with DRTM evidence
+
+* Components moved to upstream: TF-A `integration` (808ea37, with the FIRME
+  reference code), TF-RMM `main` (2daea41, no `RMM_V1_COMPAT`), tf-a-tests
+  `master` (272b8ce, with the FIRME TFTF suite). TF-M stays at
+  RD-INFRA-2025.07.03.
+* RD-V3 did not build the FIRME attestation service with `ENABLE_RMM=1`
+  (upstream fixed this for FVP only); fixed in the RD-V3 platform makefile.
+* BL31 provisions an EK certificate (ECC P-384, template H-3) in NV
+  `0x01C00016`, signed by a test CA built into BL31.
+* Evidence: TPM quote of PCR 17/18 with the verifier nonce, AK tied to the
+  certified EK by credential activation, and the RSE platform token from
+  `FIRME_ATTEST_PAT_GET` with challenge SHA-384(quote). Guest script and
+  verifier in `guest/` and `scripts/`; see README.
+* Tested on a host build of libftpm with tpm2-tools: EK certificate verifies
+  against the CA, credential activation, quote, verifier (PAT parsing and
+  event log replay with synthetic data). Not yet run on the FVP.
+* Gaps: no Linux FIRME driver (PAT from Linux) or DRTM Event Log export yet;
+  the EK CA key is in the BL31 image.
+
 ---
 
 ## 2. Gaps against DEN0113 1.1

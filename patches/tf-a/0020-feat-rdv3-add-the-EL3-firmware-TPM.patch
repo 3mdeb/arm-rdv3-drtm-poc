@@ -1,7 +1,7 @@
-From fb6118992697805b620291716f3964b65b5b9dee Mon Sep 17 00:00:00 2001
+From 6250f27d58186b85918696789a58eeab7efcaf7f Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Fri, 2 Oct 2026 12:20:20 +0200
-Subject: [PATCH 20/28] feat(rdv3): add the EL3 firmware TPM
+Subject: [PATCH 20/30] feat(rdv3): add the EL3 firmware TPM
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -51,7 +51,7 @@ index 0be676c3b..8643300d1 100644
   * Helper macros
   ******************************************************************************/
 diff --git a/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_pas_def3.h b/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_pas_def3.h
-index 914560cc0..7997de61c 100644
+index 0681bcccf..222de97bc 100644
 --- a/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_pas_def3.h
 +++ b/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_pas_def3.h
 @@ -525,6 +525,20 @@
@@ -216,7 +216,7 @@ index 20fc89b7f..319a6a322 100644
  GIC_ENABLE_V4_EXTN			:= 1
  
 diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl2_setup.c b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl2_setup.c
-index 1ee5f5347..0e9dd6ccc 100644
+index 0505b88ba..51e168ea8 100644
 --- a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl2_setup.c
 +++ b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl2_setup.c
 @@ -61,6 +61,10 @@ static pas_region_t pas_regions[] = {

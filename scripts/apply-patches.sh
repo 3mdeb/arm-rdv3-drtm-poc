@@ -2,13 +2,15 @@
 # Apply the DRTM PoC patch series (patches/<repo>/*.patch) to the
 # repositories of a repo checkout:
 #
-#   patches/tf-a            -> tf-a
-#   patches/edk2-platforms  -> uefi/edk2/edk2-platforms
-#   patches/build-scripts   -> build-scripts
+#   patches/tf-a               -> tf-a
+#   patches/edk2-platforms     -> uefi/edk2/edk2-platforms
+#   patches/build-scripts      -> build-scripts
+#   patches/tf-a-tests         -> validation/comp-test/tf-a-tests
+#   patches/container-scripts  -> container-scripts
 #
 # The series are made with git format-patch on top of the revisions the
-# RD-V3 DRTM manifest pins: upstream TF-A for tf-a and RD-INFRA-2025.07.03
-# for the others. Each repository gets a local branch
+# RD-V3 DRTM manifest pins: upstream TF-A and tf-a-tests for tf-a and
+# tf-a-tests, and the RD-INFRA tags for the others. Each repository gets a local branch
 # (default rdv3-drtm-poc) at its current HEAD and the patches are applied
 # with git am. Patches whose subject is already in the branch history are
 # skipped, so the script can be run again, e.g. after a repo sync.
@@ -43,6 +45,8 @@ REPOS=(
 	"tf-a:tf-a"
 	"edk2-platforms:uefi/edk2/edk2-platforms"
 	"build-scripts:build-scripts"
+	"tf-a-tests:validation/comp-test/tf-a-tests"
+	"container-scripts:container-scripts"
 )
 
 # git am needs a committer identity (the patch authors are kept): use a

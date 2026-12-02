@@ -1,0 +1,68 @@
+From 4ed4ff504a5a839222622289d7b69b964364fbef Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 2 Dec 2026 12:21:06 +0100
+Subject: [PATCH 4/4] rdv3: build with upstream TF-RMM and FIRME attestation
+
+Upstream TF-RMM implements the RMM-EL3 interface of upstream TF-A, so
+drop RMM_V1_COMPAT=1. With ENABLE_RMM=1, TF-A provides the FIRME
+services, including the attestation service (FIRME_ATTEST_PAT_GET).
+
+With the EL3 fTPM, build the EK certificate provisioning with the
+drtm-poc test CA (PLAT_FTPM_EK_CA_DIR, empty to disable).
+
+Update the TF-A flags of the tf-a-tests build to the upstream option
+names and add PLAT_TFTF_TESTS to select a TFTF test suite, e.g.
+PLAT_TFTF_TESTS=firme-service.
+---
+ configs/rdv3/rdv3 | 21 +++++++++++++++++----
+ 1 file changed, 17 insertions(+), 4 deletions(-)
+
+diff --git a/configs/rdv3/rdv3 b/configs/rdv3/rdv3
+index 5849ca2..26cd507 100755
+--- a/configs/rdv3/rdv3
++++ b/configs/rdv3/rdv3
+@@ -98,6 +98,14 @@ TF_A_BUILD_FLAGS="$TF_A_BUILD_FLAGS ENABLE_BRBE_FOR_NS=2"
+ EL3_FTPM_ENABLED=${PLAT_ENABLE_EL3_FTPM:-0}
+ if [ "$EL3_FTPM_ENABLED" == "1" ]; then
+ 	TF_A_BUILD_FLAGS="$TF_A_BUILD_FLAGS NRD_EL3_FTPM=1 FTPM_MS_TPM_20_REF_DIR=$TOP_DIR/ms-tpm-20-ref"
++	# EK certificate: BL31 creates the ECC P-384 EK on every cold boot and
++	# stores an EK certificate signed by this CA in NV (the CA key is built
++	# into BL31, so it must be a test CA). PLAT_FTPM_EK_CA_DIR= (empty)
++	# disables it.
++	FTPM_EK_CA_DIR=${PLAT_FTPM_EK_CA_DIR-$TOP_DIR/drtm-poc/keys}
++	if [ -n "$FTPM_EK_CA_DIR" ]; then
++		TF_A_BUILD_FLAGS="$TF_A_BUILD_FLAGS FTPM_EK_CA_KEY=$FTPM_EK_CA_DIR/ek-ca.key FTPM_EK_CA_CERT=$FTPM_EK_CA_DIR/ek-ca.crt"
++	fi
+ fi
+ 
+ # DRTM service in BL31 (TF-A experimental feature). Enable with PLAT_ENABLE_DRTM=1;
+@@ -108,9 +116,10 @@ if [ "${PLAT_ENABLE_DRTM:-0}" == "1" ]; then
+ fi
+ 
+ if [ "${RMM_BUILD_ENABLED}" == "1" ]; then
+-	# ENABLE_RMM=1 forces FIRME_SUPPORT=1 in upstream TF-A. RMM_V1_COMPAT=1
+-	# keeps the RMM-EL3 interface at 0.x, which the RD-INFRA TF-RMM expects.
+-	TF_A_BUILD_FLAGS="${TF_A_BUILD_FLAGS} ENABLE_FEAT_RME=1 ENABLE_RMM=1 RMM_V1_COMPAT=1 RMM=$TOP_DIR/rmm COT=cca PLAT_MHU_VERSION=3 MEASURED_BOOT=1"
++	# ENABLE_RMM=1 forces FIRME_SUPPORT=1 in upstream TF-A, which provides the
++	# FIRME services (granule management, attestation) to the upstream TF-RMM
++	# and the normal world.
++	TF_A_BUILD_FLAGS="${TF_A_BUILD_FLAGS} ENABLE_FEAT_RME=1 ENABLE_RMM=1 RMM=$TOP_DIR/rmm COT=cca PLAT_MHU_VERSION=3 MEASURED_BOOT=1"
+ 	TF_A_TOOLS_BUILD_FLAGS="COT=cca"
+ fi
+ 
+@@ -140,7 +149,11 @@ TFA_TESTS_PLATS="rdv3"
+ TFA_TESTS_REPORTS="uart:raw"
+ TFA_TESTS_PLATFORM_VARIANT=0
+ TFA_TESTS_BUILD_FLAGS="ENABLE_REALM_PAYLOAD_TESTS=1 BRANCH_PROTECTION=0"
+-TFA_TESTS_TF_A_BUILD_FLAGS="ARM_BL31_IN_DRAM=$TF_A_BL31_IN_DRAM RME_GPT_BITLOCK_BLOCK=0 ENABLE_RME=1 RMM=$TOP_DIR/rmm COT=cca ENABLE_MPAM_FOR_LOWER_ELS=$TF_A_ENABLE_MPAM_FOR_LOWER_ELS NRD_PLATFORM_VARIANT=$TFA_TESTS_PLATFORM_VARIANT"
++# TFTF test suite (tftf/tests/tests-<suite>.xml), e.g. PLAT_TFTF_TESTS=firme-service
++if [ -n "${PLAT_TFTF_TESTS}" ]; then
++	TFA_TESTS_BUILD_FLAGS="$TFA_TESTS_BUILD_FLAGS TESTS=${PLAT_TFTF_TESTS}"
++fi
++TFA_TESTS_TF_A_BUILD_FLAGS="RME_GPT_BITLOCK_BLOCK=0 ENABLE_FEAT_RME=1 ENABLE_RMM=1 RMM=$TOP_DIR/rmm COT=cca PLAT_MHU_VERSION=3 MEASURED_BOOT=1 NRD_PLATFORM_VARIANT=$TFA_TESTS_PLATFORM_VARIANT"
+ 
+ # Filesystem options
+ VALID_FILESYSTEMS="busybox buildroot"
+-- 
+2.55.0
+

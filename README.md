@@ -2,6 +2,10 @@
 
 The TPM is a firmware TPM running in TF-A BL31 (EL3); TF-A also provides the
 DRTM service, and the Debian kernel is rebuilt with the DRTM launch support.
+TF-A, TF-RMM and tf-a-tests are upstream versions with the FIRME (DEN0149)
+services. The fTPM has an EK certificate, so a TPM quote of the DRTM PCRs can
+be bound to the RSE platform attestation token from `FIRME_ATTEST_PAT_GET`;
+see [FIRME attestation with DRTM evidence](#firme-attestation-with-drtm-evidence).
 
 ## Licensing
 
@@ -10,8 +14,9 @@ DRTM service, and the Debian kernel is rebuilt with the DRTM launch support.
 - Each patch keeps the license of the project it modifies:
   - `patches/tf-a/`: BSD-3-Clause (Trusted Firmware-A)
   - `patches/edk2-platforms/`: BSD-2-Clause-Patent (EDK2)
-  - `patches/build-scripts/`: the license of Arm's reference-design
-    build scripts
+  - `patches/tf-a-tests/`: BSD-3-Clause (TF-A Tests)
+  - `patches/build-scripts/`, `patches/container-scripts/`: the license of
+    Arm's reference-design scripts
   - `kernel/drtm-patches/`: GPL-2.0-only (Linux kernel)
 - The kernel configuration and Debian certificates under `kernel/` come
   from Debian and keep their original terms.
@@ -34,9 +39,11 @@ sudo apt-get install xterm repo
 ```
 
 The `pinned-rdv3-drtm.xml` manifest in `infra-refdesign-manifests` is Arm's
-`pinned-rdv3.xml` (RD-INFRA-2025.07.03) with upstream TF-A in place of the
-RD-INFRA fork, plus this repository (`drtm-poc`) and `ms-tpm-20-ref` (with
-its wolfSSL submodule):
+`pinned-rdv3.xml` (RD-INFRA-2025.07.03) with upstream TF-A (`integration`),
+TF-RMM (`main`) and tf-a-tests (`master`) from git.trustedfirmware.org in
+place of the RD-INFRA forks, plus this repository (`drtm-poc`) and
+`ms-tpm-20-ref` (with its wolfSSL submodule). TF-M (RSE) stays at
+RD-INFRA-2025.07.03:
 
 ```sh
 mkdir rd-infra && cd rd-infra
@@ -44,7 +51,7 @@ repo init -u https://github.com/3mdeb/infra-refdesign-manifests -m pinned-rdv3-d
 repo sync -c -j $(nproc) --fetch-submodules --force-sync --no-clone-bundle
 ```
 
-### 2. Patch tf-a, edk2-platforms and build-scripts
+### 2. Patch tf-a, edk2-platforms, tf-a-tests, build-scripts and container-scripts
 
 ```sh
 drtm-poc/scripts/apply-patches.sh
@@ -72,7 +79,10 @@ PLAT_ENABLE_EL3_FTPM=1 PLAT_ENABLE_DRTM=1 ./build-scripts/build-test-uefi.sh -p 
 
 `PLAT_ENABLE_EL3_FTPM=1` adds the EL3 fTPM to TF-A and the TCG2 stack to EDK2.
 `PLAT_ENABLE_DRTM=1` adds the DRTM service to TF-A. The fTPM can also be built
-on its own, without DRTM.
+on its own, without DRTM. With the fTPM, BL31 also provisions an EK
+certificate signed by the test CA in `keys/` (`PLAT_FTPM_EK_CA_DIR=` empty
+disables it, or points to another CA directory with `ek-ca.key` and
+`ek-ca.crt`).
 
 ### 5. Build the Debian image with the DRTM kernel
 
@@ -171,19 +181,28 @@ Upstream also disables `TPM2_CertifyX509` by default (`CC_CertifyX509`).
 ```sh
 ms-tpm-20-ref  ee21db0a941decd3cac67925ea3310873af60ab3 (main, TPM 2.0 v1.83)
   external/wolfssl  9c87f979a7f1d3a6d786b260653d566c1d31a1c4 (submodule)
-tf-a           upstream eb60949df191608e1a5a707fc175fa74c39c245c + patches/tf-a/  (28 patches)
-edk2-platforms RD-INFRA-2025.07.03 + patches/edk2-platforms/  (4 patches)
-build-scripts  RD-INFRA-2025.07.03 + patches/build-scripts/   (3 patches)
+tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (30 patches)
+rmm               upstream 2daea41fca407d18a9e56e8e64482c1912972504 (no patches)
+tf-a-tests        upstream 272b8ce49111b6e7ac730faff726d2d057db4617 + patches/tf-a-tests/ (3 patches)
+edk2-platforms    RD-INFRA-2025.07.03 + patches/edk2-platforms/    (4 patches)
+build-scripts     RD-INFRA-2025.07.03 + patches/build-scripts/     (4 patches)
+container-scripts RD-INFRA-2024.12.20 + patches/container-scripts/ (1 patch)
 ```
 
-tf-a is upstream TF-A (`github.com/ARM-software/arm-trusted-firmware`,
-`master` on 2026-10-22) with its submodules. Its series has three parts:
+tf-a is upstream TF-A (`git.trustedfirmware.org/TF-A/trusted-firmware-a`,
+`integration` on 2026-12-01) with its submodules. The upstream FIRME
+reference code (the attestation service with RD-V3's RSE backend) is in that
+version. rmm is upstream TF-RMM `main`, which needs no RMM-EL3 compatibility
+mode (`RMM_V1_COMPAT`). tf-a-tests is upstream `master` with the three
+RD-INFRA-2024.12.20 commits for RD-V3 (build fixes and the RD-V3 test
+exclusions). The tf-a series has four parts:
 
 | Patches   | Origin                          | Content                                                                                                                                                                                          |
 | --------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 0001–0009 | RD-INFRA fork, cherry-picked    | RD-V3 commits upstream lacks: SMMUv3, BL31 size and stack, graceful reset, CPER buffer range, RSE comms embed protocol with RME, PCIe layout from SDS, GPC on the PCIe SMMUs                     |
 | 0010–0013 | this PoC, for the upstream base | BL31 translation tables on every RD-V3 variant, revert of the switch to SFCP for the AP to RSE calls, blocking MHU wait between the transfers of a reply, RMM platform token fetched in one call |
 | 0014–0028 | this PoC, DRTM                  | SMMU save and restore, DRTM fixes, PCR hooks, EL3 fTPM, SiP SMC, RD-V3 DRTM support, NS DRAM in the DRTM address map, DEN0113 event data, DCE, debug/lifecycle and unused-bank measurements      |
+| 0029–0030 | this PoC, FIRME attestation     | FIRME attestation service enabled on RD-V3 with `ENABLE_RMM=1`, EK certificate provisioning in the EL3 fTPM                                                                                        |
 
 Each fork patch names its RD-INFRA-2025.07.03 commit in its message. The
 SFCP revert is needed because the RD-INFRA RSE speaks only the RSE comms
@@ -192,7 +211,10 @@ RMM, which failed with `mhu_receive_data err=-6`. With the platform token
 patch, BL31 waits for the whole token, and the RMM prints no error for each
 retry while the RSE signs it. build-scripts patch 0003 adapts the scripts to
 upstream TF-A (output paths, tool paths, mbedTLS from TF-A's
-`contrib/mbed-tls`, `ENABLE_RMM=1 RMM_V1_COMPAT=1`).
+`contrib/mbed-tls`), and 0004 to upstream TF-RMM and tf-a-tests (no
+`RMM_V1_COMPAT`, upstream TF-A option names for the tf-a-tests build,
+`PLAT_TFTF_TESTS`) and adds the EK CA. The container-scripts patch clones
+dtc over HTTPS (`git://git.kernel.org` is often blocked).
 
 The patch series are `git format-patch` output on top of the revisions the
 RD-V3 DRTM manifest pins. In a repo checkout that also has `drtm-poc` and
@@ -305,6 +327,131 @@ fTPM wiring: the DRTM core calls two new weak hooks
 
 Expected on the secure UART after a dynamic launch:
 `DRTM: fTPM PCR17-22 reset (D-CRTM, locality 4)`.
+
+
+---
+
+# FIRME attestation with DRTM evidence
+
+FIRME (Arm DEN0149) is a standard SMC service of TF-A (FIDs `0xC4000400`
+onwards). Its attestation service returns the platform attestation token
+(PAT) with `FIRME_ATTEST_PAT_GET`. On RD-V3, the token comes from the RSE: the
+CCA platform token, signed by the RSE initial attestation key (IAK), with the
+caller's challenge as its nonce (claim 10) and the measured boot software
+components (claim 2399: RSE, AP BL1/BL2, BL31, RMM, ...). The Non-secure
+instance of the service uses `rse_initial_attest_get_token()`, the Realm
+instance the delegated attestation.
+
+The PAT vouches for the firmware, but not for what the DRTM launched. The
+DRTM measurements are in PCR 17/18 (SHA-384 bank) of the EL3 fTPM. The
+evidence binds both:
+
+```text
+verifier nonce N
+  -> TPM2_Quote(PCR 17/18, qualifying data N), signed by the AK
+       AK certified by the EK (credential activation)
+       EK certified by the EK CA (EK certificate in NV 0x01C00016, by BL31)
+  -> FIRME_ATTEST_PAT_GET(challenge = SHA-384(quote.msg || quote.sig))
+       signed by the RSE IAK; software components include BL31, which
+       implements the DRTM service (DCE) and the fTPM
+```
+
+The verifier then:
+
+1. checks the EK certificate against the EK CA and that it certifies the
+   EK the guest created with `tpm2_createek -G ecc384`;
+2. makes a credential for the AK name with the EK, and checks that the guest
+   recovered the secret (`TPM2_ActivateCredential`): the AK is in the same
+   TPM;
+3. checks the quote signature (AK), its nonce and the quoted PCR values;
+4. replays the DRTM Event Log against the quoted PCR 17/18;
+5. checks that the PAT nonce is the hash of the quote, its IAK signature
+   and the reference values of its software components.
+
+The quote is the same evidence a discrete TPM would give. The PAT adds that
+the fTPM and the DRTM service run in the BL31 the RSE measured, which is
+what makes the EL3 fTPM trustworthy. The PAT is fresh because the quote it
+is bound to carries the verifier nonce.
+
+This follows the NVIDIA model of a platform token plus a tenant token (launch
+measurements, signed by a key whose hash is in the platform token), with a
+TPM quote in place of the tenant token. The DRTM measurements could instead
+be Realm Extensible Measurements (CCA token claim 44239), but those are in
+the RMM-signed Realm token and need a Realm; here the launch is in the
+Normal world.
+
+## EK certificate (BL31)
+
+With `FTPM_EK_CA_KEY` and `FTPM_EK_CA_CERT` (set by build-scripts with
+`PLAT_ENABLE_EL3_FTPM=1`, from `keys/`), BL31 does, after manufacturing the
+fTPM on every cold boot:
+
+* `TPM2_Startup(CLEAR)`;
+* `TPM2_CreatePrimary` of the EK with TCG EK Credential Profile 2.5 template
+  H-3 (ECC NIST P-384, SHA-384, AES-256-CFB, PolicyB), the template of
+  `tpm2_createek -G ecc384`;
+* an X.509 v3 EK certificate: empty subject, critical subjectAltName with
+  the TPM manufacturer, model and firmware version, keyUsage keyAgreement,
+  extKeyUsage `tcg-kp-EKCertificate`, authorityKeyIdentifier of the CA,
+  serial number from the hash of the EK;
+* the signature with the CA key, loaded with `TPM2_LoadExternal` into the
+  NULL hierarchy and used with `TPM2_Sign` (the fTPM's wolfCrypt has no ECC
+  signing or ASN.1 of its own);
+* `TPM2_NV_DefineSpace` (platform hierarchy, `0x01C00016`, the ECC NIST
+  P-384 EK certificate index), `TPM2_NV_Write`, `TPM2_NV_WriteLock`;
+* `TPM2_Shutdown(CLEAR)` and `_TPM_Init`, so EDK2 still finds an unstarted
+  TPM.
+
+The secure UART then shows
+`fTPM: EK certificate (ECC P-384) in NV index 0x1c00016, <n> bytes`.
+A failure is logged and leaves the fTPM without a certificate.
+
+The EK seed is new on every cold boot (the fTPM NV is in RAM), so the EK
+and its certificate change too: the trust is in the CA, not in a known EK.
+The CA private key is in the BL31 image, so anyone with the image can issue
+EK certificates. This is a proof of concept: a product would keep the CA in
+the RSE or certify the EK with the RSE IAK (e.g. the EK public key hash in a
+token claim).
+
+Create a new test CA with `scripts/gen-ek-ca.sh <dir>` and build with
+`PLAT_FTPM_EK_CA_DIR=<dir>`.
+
+## Guest and verifier
+
+Guest (`/root/drtm-poc/firme-tpm-evidence.sh` in the Debian image, needs
+`apt install tpm2-tools`):
+
+```sh
+./firme-tpm-evidence.sh keys ev                     # EK, EK certificate, AK
+# verifier: credential for the AK
+./firme-tpm-evidence.sh activate ev cred.bin        # -> ev/secret.bin
+# verifier: nonce
+./firme-tpm-evidence.sh quote ev nonce.bin          # quote of sha384:17,18
+# PAT_GET with ev/pat-challenge.bin -> ev/pat.cbor (Linux FIRME driver, TBD)
+```
+
+Verifier (host, python3-cryptography and tpm2-tools;
+`scripts/verify-drtm-evidence.py`):
+
+```sh
+verify-drtm-evidence.py make-credential ev keys/ek-ca.crt cred.bin secret.bin
+verify-drtm-evidence.py nonce nonce.bin
+verify-drtm-evidence.py verify ev nonce.bin --ca keys/ek-ca.crt \
+        --secret secret.bin --event-log drtm-event-log.bin \
+        --iak rse-iak.pem --ref-component BL31=<hex>
+```
+
+Open points:
+
+* Linux: no FIRME driver yet, so `pat.cbor` cannot be fetched from Linux,
+  and the DRTM Event Log is not exported to user space. TFTF tests the
+  Non-secure `PAT_GET`:
+  `PLAT_TFTF_TESTS=firme-service ./build-scripts/build-test-tf-a-tests.sh -p rdv3 all`;
+* the RSE IAK public key of the FVP must be taken from the RSE build or
+  provisioning data to verify the PAT signature;
+* the TPM side (EK certificate, credential activation, quote and verifier)
+  was tested on a host build of the same libftpm sources against tpm2-tools,
+  not yet on the FVP.
 
 ---
 
