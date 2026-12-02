@@ -11,7 +11,8 @@ POC=$(cd "$(dirname "$0")/.." && pwd)
 KDIR=${2:-$POC/kernel}
 
 if fuser "$IMG" >/dev/null 2>&1; then
-	echo "$IMG is in use, stop the FVP first" >&2
+	echo "$IMG is in use, stop the FVP first:" >&2
+	fuser -v "$IMG" >&2 || true
 	exit 1
 fi
 

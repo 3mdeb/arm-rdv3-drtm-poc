@@ -31,7 +31,8 @@ for t in $tools; do
 	command -v "$t" >/dev/null || { echo "missing tool: $t" >&2; exit 1; }
 done
 if command -v fuser >/dev/null && fuser "$IMG" >/dev/null 2>&1; then
-	echo "$IMG is in use, stop the FVP first" >&2
+	echo "$IMG is in use, stop the FVP first:" >&2
+	fuser -v "$IMG" >&2 || true
 	exit 1
 fi
 
