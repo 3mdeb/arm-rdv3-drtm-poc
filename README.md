@@ -212,7 +212,9 @@ patch, BL31 waits for the whole token, and the RMM prints no error for each
 retry while the RSE signs it. build-scripts patch 0003 adapts the scripts to
 upstream TF-A (output paths, tool paths, mbedTLS from TF-A's
 `contrib/mbed-tls`), and 0004 to upstream TF-RMM and tf-a-tests (no
-`RMM_V1_COMPAT`, upstream TF-A option names for the tf-a-tests build,
+`RMM_V1_COMPAT`, the RMM built with `RMM_EL3_COMPAT_RESERVE_MEM=OFF` so
+that its memory, including the 16MB granule tracking array, comes from the
+TF-A carveout, upstream TF-A option names for the tf-a-tests build,
 `PLAT_TFTF_TESTS`) and adds the EK CA. The container-scripts patches clone
 dtc over HTTPS (`git://git.kernel.org` is often blocked) and install
 `pyelftools`, which upstream TF-RMM needs to build its EL0 apps.

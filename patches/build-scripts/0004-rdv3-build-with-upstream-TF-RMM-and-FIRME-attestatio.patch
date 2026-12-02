@@ -1,4 +1,4 @@
-From 4ed4ff504a5a839222622289d7b69b964364fbef Mon Sep 17 00:00:00 2001
+From 9290031af46824ec0ea671d083b2eaa87b4c5cfc Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 2 Dec 2026 12:21:06 +0100
 Subject: [PATCH 4/4] rdv3: build with upstream TF-RMM and FIRME attestation
@@ -13,15 +13,54 @@ drtm-poc test CA (PLAT_FTPM_EK_CA_DIR, empty to disable).
 Update the TF-A flags of the tf-a-tests build to the upstream option
 names and add PLAT_TFTF_TESTS to select a TFTF test suite, e.g.
 PLAT_TFTF_TESTS=firme-service.
----
- configs/rdv3/rdv3 | 21 +++++++++++++++++----
- 1 file changed, 17 insertions(+), 4 deletions(-)
 
+Build the RMM with RMM_EL3_COMPAT_RESERVE_MEM=OFF, as on FVP, so that
+all of its dynamic memory comes from the TF-A carveout through the
+RMM_RESERVE_MEMORY SMC. The pool in the RMM image is sized for a 4MB
+granule array, while upstream TF-RMM needs 16MB for the 8GB of RD-V3
+DRAM. build-rmm.sh takes the option from the new RMM_CMAKE_FLAGS.
+---
+ build-rmm.sh      |  3 ++-
+ configs/rdv3/rdv3 | 25 +++++++++++++++++++++----
+ 2 files changed, 23 insertions(+), 5 deletions(-)
+
+diff --git a/build-rmm.sh b/build-rmm.sh
+index 39e0010..d06f223 100755
+--- a/build-rmm.sh
++++ b/build-rmm.sh
+@@ -41,6 +41,7 @@
+ # RMM_CONFIG - Config file in RMM repo to be used for building
+ # RMM_BUILD_TYPE - Build mode {release or debug}
+ # RMM_LOG_LEVEL - Log level
++# RMM_CMAKE_FLAGS - Additional CMake options, e.g. -DRMM_EL3_COMPAT_RESERVE_MEM=OFF
+ 
+ do_build ()
+ {
+@@ -61,7 +62,7 @@ do_build ()
+ 		# Update submodules to resolve dependencies
+ 		git submodule update --init
+ 		cmake -DRMM_CONFIG=${RMM_CONFIG} -DCMAKE_BUILD_TYPE=${RMM_BUILD_TYPE} \
+-		-DLOG_LEVEL=${RMM_LOG_LEVEL} -S . -B ${rmm_build_dir}
++		-DLOG_LEVEL=${RMM_LOG_LEVEL} ${RMM_CMAKE_FLAGS} -S . -B ${rmm_build_dir}
+ 		{ set +x;  } 2> /dev/null
+ 
+ 		echo
 diff --git a/configs/rdv3/rdv3 b/configs/rdv3/rdv3
-index 5849ca2..26cd507 100755
+index 5849ca2..59e9c4e 100755
 --- a/configs/rdv3/rdv3
 +++ b/configs/rdv3/rdv3
-@@ -98,6 +98,14 @@ TF_A_BUILD_FLAGS="$TF_A_BUILD_FLAGS ENABLE_BRBE_FOR_NS=2"
+@@ -59,6 +59,10 @@ RMM_BUILD_ENABLED=1
+ RMM_CONFIG=rdv3_defcfg
+ RMM_BUILD_TYPE=Debug
+ RMM_LOG_LEVEL=40
++# Take all of the RMM dynamic memory (granule tracking arrays included) from
++# the TF-A carveout through the RMM_RESERVE_MEMORY SMC, as on FVP. The pool
++# in the RMM image is too small for the 8GB of DRAM with upstream TF-RMM.
++RMM_CMAKE_FLAGS="-DRMM_EL3_COMPAT_RESERVE_MEM=OFF"
+ if [ "${RMM_BUILD_ENABLED}" == "1" ]; then
+ 	BUILD_SCRIPTS="${BUILD_SCRIPTS} build-rmm.sh"
+ fi
+@@ -98,6 +102,14 @@ TF_A_BUILD_FLAGS="$TF_A_BUILD_FLAGS ENABLE_BRBE_FOR_NS=2"
  EL3_FTPM_ENABLED=${PLAT_ENABLE_EL3_FTPM:-0}
  if [ "$EL3_FTPM_ENABLED" == "1" ]; then
  	TF_A_BUILD_FLAGS="$TF_A_BUILD_FLAGS NRD_EL3_FTPM=1 FTPM_MS_TPM_20_REF_DIR=$TOP_DIR/ms-tpm-20-ref"
@@ -36,7 +75,7 @@ index 5849ca2..26cd507 100755
  fi
  
  # DRTM service in BL31 (TF-A experimental feature). Enable with PLAT_ENABLE_DRTM=1;
-@@ -108,9 +116,10 @@ if [ "${PLAT_ENABLE_DRTM:-0}" == "1" ]; then
+@@ -108,9 +120,10 @@ if [ "${PLAT_ENABLE_DRTM:-0}" == "1" ]; then
  fi
  
  if [ "${RMM_BUILD_ENABLED}" == "1" ]; then
@@ -50,7 +89,7 @@ index 5849ca2..26cd507 100755
  	TF_A_TOOLS_BUILD_FLAGS="COT=cca"
  fi
  
-@@ -140,7 +149,11 @@ TFA_TESTS_PLATS="rdv3"
+@@ -140,7 +153,11 @@ TFA_TESTS_PLATS="rdv3"
  TFA_TESTS_REPORTS="uart:raw"
  TFA_TESTS_PLATFORM_VARIANT=0
  TFA_TESTS_BUILD_FLAGS="ENABLE_REALM_PAYLOAD_TESTS=1 BRANCH_PROTECTION=0"
