@@ -445,6 +445,17 @@ def cmd_make_credential(args):
     print("Credential in %s, send it to the guest (activate)" % args.out)
 
 
+def cca_instance_id(key):
+    """TF-M: 0x01 || SHA-256 of the IAK as a CBOR COSE_Key
+    {1 (kty): 2 (EC2), -1 (crv): 2 (P-384), -2: x, -3: y}, in that order."""
+    n = (key.curve.key_size + 7) // 8
+    pub = key.public_numbers()
+    x, y = pub.x.to_bytes(n, "big"), pub.y.to_bytes(n, "big")
+    cose_key = bytes([0xa4, 0x01, 0x02, 0x20, 0x02,
+                      0x21, 0x58, n]) + x + bytes([0x22, 0x58, n]) + y
+    return b"\x01" + hashlib.sha256(cose_key).digest()
+
+
 def cmd_verify(args):
     d = args.dir
     nonce = read(args.nonce)
@@ -548,8 +559,16 @@ def cmd_verify(args):
                 check(bool(match) and match[0].get(2) ==
                       bytes.fromhex(value),
                       "sw component %s equals its reference value" % ctype)
+            instance_id = claims.get(256)
+            if isinstance(instance_id, bytes):
+                info("instance id: %s" % instance_id.hex())
             if args.iak:
                 iak = serialization.load_pem_public_key(read(args.iak))
+                check(isinstance(iak, ec.EllipticCurvePublicKey) and
+                      isinstance(iak.curve, ec.SECP384R1),
+                      "IAK is an ECC P-384 key (ES384)")
+                check(instance_id == cca_instance_id(iak),
+                      "instance id is the hash of the IAK")
                 r_s = int.from_bytes(signature[:len(signature) // 2], "big"), \
                     int.from_bytes(signature[len(signature) // 2:], "big")
                 try:
@@ -665,7 +684,8 @@ def main():
                    help="reference SHA-384 value of a quoted PCR")
     p.add_argument("--pat", help="platform attestation token "
                    "(default: <dir>/pat.cbor)")
-    p.add_argument("--iak", help="RSE initial attestation public key (PEM)")
+    p.add_argument("--iak", help="RSE initial attestation public key, the "
+                   "CPAK (PEM, TF-M build: cmake_build/*/bin/cpak_public.pem)")
     p.add_argument("--ref-component", action="append", metavar="TYPE=HEX",
                    help="reference measurement of a PAT sw component")
     p.set_defaults(func=cmd_verify)

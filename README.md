@@ -484,8 +484,20 @@ verify-drtm-evidence.py paste cred.bin nonce.bin    # -> guest console
 # after activate, quote and export in the guest:
 verify-drtm-evidence.py import "$LOG" ev
 verify-drtm-evidence.py verify ev nonce.bin --ca keys/ek-ca.crt \
-        --secret secret.bin [--iak rse-iak.pem --ref-component BL31=<hex>]
+        --secret secret.bin \
+        --iak ../tf-m/cmake_build/<variant>/bin/cpak_public.pem \
+        [--ref-component SECURE_RT_EL3=<hex>]
 ```
+
+IAK: the RSE signs the token (ES384) with its CPAK, derived at boot from the
+GUK and the boot state (BL1_2 hash, lifecycle, TP mode), so there is no key
+file in the firmware. The TF-M build computes the public key the same way
+(`cpak_generator`, target `cpak_public`, part of `all`) and writes
+`cpak_public.pem` (and `.bin`) next to `bl1_1.bin` in
+`tf-m/cmake_build/<variant>/bin/`. `--iak` checks the signature and that the
+`instance id` claim is `0x01 || SHA-256(COSE_Key of the IAK)` as TF-M
+computes it; a wrong key fails both. The key only matches the build that
+produced it (BL1_2 and GUK) on a provisioned (secured lifecycle, 0x3000) RSE.
 
 verify replays `ev/drtm-event-log.bin`, the log from the kernel. The log BL31
 prints on the secure UART is the same; with a kernel without patch `0020` take
@@ -494,15 +506,12 @@ that one: `verify-drtm-evidence.py event-log "$SEC" drtm-event-log.bin` and
 
 Open points:
 
-* Linux: the event log export (`0020`) and the `arm-firme` PAT driver
-  (`0021`) are not tested on the FVP yet. TFTF tests the Non-secure
-  `PAT_GET`:
-  `PLAT_TFTF_TESTS=firme-service ./build-scripts/build-test-tf-a-tests.sh -p rdv3 all`;
-* the RSE IAK public key of the FVP must be taken from the RSE build or
-  provisioning data to verify the PAT signature;
-* the TPM side (EK certificate, credential activation, quote of
-  sha384:17,18 and verifier) passes on the FVP (EL3 fTPM, Debian 13 guest
-  with tpm2-tools 5.7), with the event log from BL31.
+* the guest flow passes on the FVP (EL3 fTPM, Debian 13 guest with
+  tpm2-tools 5.7, kernel patches `0020`-`0022`): EK certificate, credential
+  activation, quote of sha384:17,18, replay of the kernel's DRTM event log
+  and the PAT bound to the quote; the PAT signature check with
+  `cpak_public.pem` is not run yet. TFTF tests the Non-secure `PAT_GET`:
+  `PLAT_TFTF_TESTS=firme-service ./build-scripts/build-test-tf-a-tests.sh -p rdv3 all`.
 
 ---
 
