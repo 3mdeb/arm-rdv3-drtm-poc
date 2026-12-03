@@ -1,0 +1,114 @@
+From 7d4ea0583fcc6db67bb142ad705a4eef197833ff Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Thu, 3 Dec 2026 13:03:41 +0100
+Subject: [PATCH 37/37] feat(rdv3): measure the fTPM EK into the RSE
+
+Bind the EK of the EL3 fTPM to the platform attestation: after the AP-RSE
+comms are up, BL31 extends RSE measurement slot 15 with the SHA-256 of the
+EK TPMT_PUBLIC (algorithm SHA-256, software type FTPM_EK, zero signer ID)
+and locks the slot. Slots 0-7 hold the RSE images and 8-14 the AP firmware.
+
+The RSE then reports it as a software component of every platform token,
+signed with the IAK: the measurement is SHA-256(32 zero bytes || EK
+digest), the extend of an empty slot. A verifier that checks it knows
+that a TPM quote signed by an AK under that EK comes from the platform of
+the token, which the token challenge alone does not show.
+---
+ .../neoverse_rd/platform/rdv3/platform.mk     |  2 +
+ .../platform/rdv3/rdv3_bl31_setup.c           | 52 +++++++++++++++++++
+ 2 files changed, 54 insertions(+)
+
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk b/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
+index 5c1a44a42..77797d70b 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
+@@ -57,6 +57,8 @@ $(error NRD_EL3_FTPM=1 is not supported with PLAT_RESET_TO_BL31=1)
+ endif
+ $(eval $(call add_define_val,EL3_FTPM_SUPPORT,1))
+ include drivers/tpm/ftpm/ftpm.mk
++# BL31 measures the fTPM EK into an RSE slot (rdv3_bl31_setup.c)
++BL31_SOURCES		+=	lib/psa/measured_boot.c
+ endif
+ 
+ # DRTM (experimental in TF-A). With NRD_EL3_FTPM=1 the DRTM measurements are
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl31_setup.c b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl31_setup.c
+index 00947be18..c43f36ead 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl31_setup.c
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl31_setup.c
+@@ -10,7 +10,11 @@
+ #include <drivers/arm/smmu_v3.h>
+ #include <lib/per_cpu/per_cpu.h>
+ #if NRD_EL3_FTPM
++#include <drivers/measured_boot/metadata.h>
+ #include <drivers/tpm/ftpm.h>
++#include <lib/psa/measured_boot.h>
++#include <psa/crypto_types.h>
++#include <psa/crypto_values.h>
+ #endif
+ #include <plat/arm/common/plat_arm.h>
+ #include <plat/common/platform.h>
+@@ -188,6 +192,49 @@ void __init bl31_plat_arch_setup(void)
+ 	gic_set_gicr_frames(rdv3mc_multichip_gicr_frames);
+ }
+ 
++#if NRD_EL3_FTPM
++/*
++ * RSE measurement slot for the fTPM EK: slots 0-7 are the RSE images, 8-14
++ * the AP firmware (rdv3_bl1/bl2_measured_boot.c).
++ */
++#define RDV3_FTPM_EK_MBOOT_SLOT		U(15)
++#define RDV3_FTPM_EK_SW_TYPE		"FTPM_EK"
++
++/*
++ * Bind the EK of the EL3 fTPM to the platform: measure the SHA-256 of its
++ * TPMT_PUBLIC into an RSE slot and lock it. The RSE reports the slot as the
++ * FTPM_EK software component of its platform token, signed with the IAK, so
++ * a verifier knows which EK belongs to this platform instance. The slot holds
++ * SHA-256(32 zero bytes || measurement), the RSE extend of an empty slot.
++ */
++static void rdv3_measure_ftpm_ek(void)
++{
++	static const uint8_t signer_id[SIGNER_ID_MIN_SIZE];
++	static const uint8_t version[1];
++	uint8_t digest[FTPM_EK_PUBLIC_DIGEST_SIZE];
++	psa_status_t status;
++
++	if (ftpm_ek_public_sha256(digest) != 0) {
++		WARN("fTPM: no EK to measure\n");
++		return;
++	}
++
++	status = rse_measured_boot_extend_measurement(
++			RDV3_FTPM_EK_MBOOT_SLOT, signer_id, sizeof(signer_id),
++			version, 0U, PSA_ALG_SHA_256,
++			(const uint8_t *)RDV3_FTPM_EK_SW_TYPE,
++			sizeof(RDV3_FTPM_EK_SW_TYPE) - 1U,
++			digest, sizeof(digest), true);
++	if (status != PSA_SUCCESS) {
++		ERROR("fTPM: cannot measure the EK into RSE slot %u (%d)\n",
++		      RDV3_FTPM_EK_MBOOT_SLOT, status);
++		return;
++	}
++	NOTICE("fTPM: EK measured into RSE slot %u (%s)\n",
++	       RDV3_FTPM_EK_MBOOT_SLOT, RDV3_FTPM_EK_SW_TYPE);
++}
++#endif /* NRD_EL3_FTPM */
++
+ void bl31_platform_setup(void)
+ {
+ 	/*
+@@ -252,6 +299,11 @@ void bl31_platform_setup(void)
+ 	if (plat_rse_comms_init() != 0) {
+ 		WARN("Failed initializing AP-RSE comms.\n");
+ 	}
++#if NRD_EL3_FTPM
++	else {
++		rdv3_measure_ftpm_ek();
++	}
++#endif
+ }
+ 
+ #if RESET_TO_BL31
+-- 
+2.55.0
+

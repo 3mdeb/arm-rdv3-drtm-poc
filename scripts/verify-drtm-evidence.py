@@ -374,6 +374,8 @@ def find_sign1(item):
     return None
 
 
+# Software type of the fTPM EK measurement in the RSE token
+FTPM_EK_SW_TYPE = "FTPM_EK"
 SW_COMPONENT_KEYS = {1: "type", 2: "measurement", 4: "version",
                      5: "signer-id", 6: "hash-alg"}
 
@@ -559,6 +561,21 @@ def cmd_verify(args):
                                v.hex() if isinstance(v, bytes) else v)
                     for k, v in sorted(comp.items()))
                 info("sw component: %s" % desc)
+            # rdv3 BL31 measures the fTPM EK into an RSE slot (TF-A 0037):
+            # SHA-256(32 zero bytes || SHA-256(EK TPMT_PUBLIC)), the RSE
+            # extend of an empty slot
+            ek_pub = parse_tpm2b_public(read(os.path.join(d, "ek.pub")))
+            ek_measurement = hashlib.sha256(
+                bytes(32) + hashlib.sha256(ek_pub["area"]).digest()).digest()
+            ek_comps = [c for c in claims.get(2399, [])
+                        if c.get(1) == FTPM_EK_SW_TYPE]
+            if not ek_comps:
+                bad("no %s software component: the token does not bind the "
+                    "EK (firmware without TF-A 0037)" % FTPM_EK_SW_TYPE)
+            else:
+                check(len(ek_comps) == 1 and
+                      ek_comps[0].get(2) == ek_measurement,
+                      "token binds the EK of ek.pub (%s)" % FTPM_EK_SW_TYPE)
             for spec in args.ref_component or []:
                 ctype, value = spec.split("=", 1)
                 match = [c for c in claims.get(2399, [])

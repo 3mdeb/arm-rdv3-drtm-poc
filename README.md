@@ -181,7 +181,7 @@ Upstream also disables `TPM2_CertifyX509` by default (`CC_CertifyX509`).
 ```sh
 ms-tpm-20-ref  ee21db0a941decd3cac67925ea3310873af60ab3 (main, TPM 2.0 v1.83)
   external/wolfssl  9c87f979a7f1d3a6d786b260653d566c1d31a1c4 (submodule)
-tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (35 patches)
+tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (37 patches)
 rmm               upstream 2daea41fca407d18a9e56e8e64482c1912972504 (no patches)
 tf-a-tests        upstream 272b8ce49111b6e7ac730faff726d2d057db4617 + patches/tf-a-tests/ (3 patches)
 edk2-platforms    RD-INFRA-2025.07.03 + patches/edk2-platforms/    (4 patches)
@@ -205,6 +205,8 @@ exclusions). The tf-a series has four parts:
 | 0029–0033 | this PoC, FIRME attestation     | FIRME attestation service enabled on RD-V3 with `ENABLE_RMM=1`, EK certificate provisioning in the EL3 fTPM, RD-V3 carveout for the `RMM_RESERVE_MEMORY` SMC, `CPTR_EL3.TTA` in `SMCCC_ARCH_FEATURE_AVAILABILITY`, the RMM platform token in hunks (upstream TF-RMM boot) |
 | 0034      | this PoC, DRTM evidence         | `DRTM_PRINT_EVENT_LOG`: the DRTM Event Log of each launch printed on the secure UART for the verifier                                                                                          |
 | 0035      | this PoC, FIRME attestation     | rdv3: an OP_CONFLICT retry of `PAT_GET` (RSE request pending) redoes the RSE call with the challenge of the request instead of an empty one                                                    |
+| 0036      | this PoC, EK binding            | fTPM: `ftpm_ek_public_sha256()`, the SHA-256 of the EK `TPMT_PUBLIC` created with the EK certificate                                                                                           |
+| 0037      | this PoC, EK binding            | rdv3: BL31 extends RSE slot 15 with it (`FTPM_EK`, SHA-256) and locks the slot, so every platform token binds the EK                                                                           |
 
 Each fork patch names its RD-INFRA-2025.07.03 commit in its message. The
 SFCP revert is needed because the RD-INFRA RSE speaks only the RSE comms
@@ -363,7 +365,8 @@ verifier nonce N
        EK certified by the EK CA (EK certificate in NV 0x01C00016, by BL31)
   -> FIRME_ATTEST_PAT_GET(challenge = SHA-384(quote.msg || quote.sig))
        signed by the RSE IAK; software components include BL31, which
-       implements the DRTM service (DCE) and the fTPM
+       implements the DRTM service (DCE) and the fTPM, and FTPM_EK, the
+       EK that BL31 measured into the RSE at boot
 ```
 
 The verifier then:
@@ -375,13 +378,25 @@ The verifier then:
    TPM;
 3. checks the quote signature (AK), its nonce and the quoted PCR values;
 4. replays the DRTM Event Log against the quoted PCR 17/18;
-5. checks that the PAT nonce is the hash of the quote, its IAK signature
-   and the reference values of its software components.
+5. checks that the PAT nonce is the hash of the quote, its IAK signature,
+   that its `FTPM_EK` component is the EK of `ek.pub` and the reference
+   values of its software components.
 
 The quote is the same evidence a discrete TPM would give. The PAT adds that
 the fTPM and the DRTM service run in the BL31 the RSE measured, which is
 what makes the EL3 fTPM trustworthy. The PAT is fresh because the quote it
 is bound to carries the verifier nonce.
+
+The challenge alone only shows that the PAT was made after the quote, not
+that both come from the same platform: a quote of one machine could be
+passed to `PAT_GET` on another. The `FTPM_EK` component closes that: BL31
+creates the EK at boot, extends RSE measurement slot 15 with
+SHA-256(EK `TPMT_PUBLIC`) and locks it (secure UART:
+`fTPM: EK measured into RSE slot 15 (FTPM_EK)`). The token reports the slot
+as SHA-256(32 zero bytes || that digest), the RSE extend of an empty slot.
+With the IAK signature verified, the EK is bound to the platform by the RSE,
+the AK to the EK by the credential activation, and the quote to the AK: the
+EK certificate and its CA are no longer needed for that link.
 
 This follows the NVIDIA model of a platform token plus a tenant token (launch
 measurements, signed by a key whose hash is in the platform token), with a
@@ -419,9 +434,9 @@ A failure is logged and leaves the fTPM without a certificate.
 The EK seed is new on every cold boot (the fTPM NV is in RAM), so the EK
 and its certificate change too: the trust is in the CA, not in a known EK.
 The CA private key is in the BL31 image, so anyone with the image can issue
-EK certificates. This is a proof of concept: a product would keep the CA in
-the RSE or certify the EK with the RSE IAK (e.g. the EK public key hash in a
-token claim).
+EK certificates. The EK binding does not depend on it: the `FTPM_EK`
+component of the platform token, signed with the RSE IAK, names the EK of
+this platform (TF-A patches 0036 and 0037).
 
 Create a new test CA with `scripts/gen-ek-ca.sh <dir>` and build with
 `PLAT_FTPM_EK_CA_DIR=<dir>`.
@@ -518,10 +533,15 @@ Open points:
 * the guest flow passes on the FVP (EL3 fTPM, Debian 13 guest with
   tpm2-tools 5.7, kernel patches `0020`-`0022`): EK certificate, credential
   activation, quote of sha384:17,18, replay of the kernel's DRTM event log
-  and the PAT bound to the quote; the PAT signature check with the CPAK
-  from `verify-drtm-evidence.py cpak` is not run yet (`cpak_public.pem` of
-  the TF-M build does not verify, see above). TFTF tests the Non-secure `PAT_GET`:
-  `PLAT_TFTF_TESTS=firme-service ./build-scripts/build-test-tf-a-tests.sh -p rdv3 all`.
+  and the PAT bound to the quote, signed by the CPAK from
+  `verify-drtm-evidence.py cpak`. TFTF tests the Non-secure `PAT_GET`:
+  `PLAT_TFTF_TESTS=firme-service ./build-scripts/build-test-tf-a-tests.sh -p rdv3 all`;
+* the `FTPM_EK` binding (TF-A 0036, 0037) is not tested on the FVP yet;
+* reference values: verify checks the evidence for consistency; the
+  expected DRTM event digests and PAT software components of a known-good
+  build (`--ref-pcr`, `--ref-component`) are not generated yet;
+* all roots are test keys: EK CA, the RSE dummy GUK (so the CPAK), TCI
+  mode.
 
 ---
 

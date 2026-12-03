@@ -1,0 +1,143 @@
+From 63ccc8ce31dca55dac598a5dfff707aea57a092e Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Thu, 3 Dec 2026 13:03:40 +0100
+Subject: [PATCH 36/37] feat(tpm): report the SHA-256 of the fTPM EK public
+ area
+
+The EK certificate is the only link between the EK and the platform, and
+its CA key is built into BL31. Give the platform the SHA-256 of the EK
+TPMT_PUBLIC that TPM2_CreatePrimary returned while provisioning the EK
+certificate, the same bytes the OS gets for the EK template, so it can
+measure the EK into a root of trust that it reports with its own key.
+
+ftpm_ek_public_sha256() returns -ENOENT without an EK (no FTPM_EK_CA_KEY).
+---
+ drivers/tpm/ftpm/ftpm.c         | 10 ++++++++++
+ drivers/tpm/ftpm/lib/ftpm_ek.c  | 25 ++++++++++++++++++++++++-
+ drivers/tpm/ftpm/lib/ftpm_lib.c | 10 ++++++++++
+ include/drivers/tpm/ftpm.h      | 10 ++++++++++
+ 4 files changed, 54 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/tpm/ftpm/ftpm.c b/drivers/tpm/ftpm/ftpm.c
+index d8635c5a6..93e13eb16 100644
+--- a/drivers/tpm/ftpm/ftpm.c
++++ b/drivers/tpm/ftpm/ftpm.c
+@@ -26,6 +26,7 @@ int ftpm_lib_drtm_extend(unsigned int pcr, uint16_t alg, const uint8_t *digest,
+ 			 uint32_t size);
+ void ftpm_lib_drtm_cap_unused_banks(uint16_t used_alg, const uint8_t *dce_digest,
+ 				    uint32_t dce_digest_size);
++int ftpm_lib_ek_public_sha256(uint8_t *digest);
+ 
+ /* Run fn(arg) on the given stack (ftpm_stack.S) */
+ uint64_t ftpm_stack_call(void *arg, uint64_t (*fn)(void *), void *stack_top);
+@@ -261,6 +262,15 @@ out:
+ 	return SMC_OK;
+ }
+ 
++int ftpm_ek_public_sha256(uint8_t digest[FTPM_EK_PUBLIC_DIGEST_SIZE])
++{
++	if (!ftpm_ready || (ftpm_lib_ek_public_sha256(digest) != 0)) {
++		return -ENOENT;
++	}
++
++	return 0;
++}
++
+ int ftpm_init(uintptr_t crb_base, uint32_t buf_offset, uint32_t buf_size)
+ {
+ 	uintptr_t buf_pa = crb_base + buf_offset;
+diff --git a/drivers/tpm/ftpm/lib/ftpm_ek.c b/drivers/tpm/ftpm/lib/ftpm_ek.c
+index 2fd756b38..f6bf5703d 100644
+--- a/drivers/tpm/ftpm/lib/ftpm_ek.c
++++ b/drivers/tpm/ftpm/lib/ftpm_ek.c
+@@ -53,6 +53,11 @@ uint16_t CryptHashBlock(uint16_t hash_alg, uint32_t data_size,
+ 			const uint8_t *data, uint32_t out_size, uint8_t *out);
+ 
+ int ftpm_lib_provision_ek(void);
++int ftpm_lib_ek_public_sha256(uint8_t *digest);
++
++/* SHA-256 of the TPMT_PUBLIC of the EK, for the platform to measure */
++static uint8_t ek_public_sha256[32];
++static bool ek_public_valid;
+ 
+ /* TPM 2.0 constants (TPM 2.0 Library Part 2) */
+ #define TPM_ST_NO_SESSIONS		0x8001U
+@@ -430,7 +435,15 @@ static int tpm_create_ek(uint32_t *handle, uint8_t *x, uint8_t *y)
+ 	pub.left = len;
+ 	pub.err = false;
+ 
+-	return parse_ecc_public(&pub, x, y);
++	if (parse_ecc_public(&pub, x, y) != 0) {
++		return -1;
++	}
++
++	(void)CryptHashBlock(TPM_ALG_SHA256, len, area,
++			     sizeof(ek_public_sha256), ek_public_sha256);
++	ek_public_valid = true;
++
++	return 0;
+ }
+ 
+ /* TPM2_LoadExternal of the CA signing key into the NULL hierarchy */
+@@ -850,6 +863,16 @@ static void der_ek_tbs(struct buf *tbs, const uint8_t *x, const uint8_t *y)
+ 
+ static uint8_t ek_cert[CERT_MAX_SIZE];
+ 
++int ftpm_lib_ek_public_sha256(uint8_t *digest)
++{
++	if (!ek_public_valid) {
++		return -1;
++	}
++	memcpy(digest, ek_public_sha256, sizeof(ek_public_sha256));
++
++	return 0;
++}
++
+ int ftpm_lib_provision_ek(void)
+ {
+ 	uint8_t x[P384_SIZE], y[P384_SIZE], digest[P384_SIZE];
+diff --git a/drivers/tpm/ftpm/lib/ftpm_lib.c b/drivers/tpm/ftpm/lib/ftpm_lib.c
+index 5e2002cf0..2ec8c4adf 100644
+--- a/drivers/tpm/ftpm/lib/ftpm_lib.c
++++ b/drivers/tpm/ftpm/lib/ftpm_lib.c
+@@ -19,6 +19,16 @@
+ #include "Manufacture_fp.h"
+ 
+ int ftpm_lib_provision_ek(void);
++int ftpm_lib_ek_public_sha256(uint8_t *digest);
++
++#if !FTPM_EK_CERT
++int ftpm_lib_ek_public_sha256(uint8_t *digest)
++{
++	(void)digest;
++
++	return -1;
++}
++#endif
+ 
+ int ftpm_lib_init(void)
+ {
+diff --git a/include/drivers/tpm/ftpm.h b/include/drivers/tpm/ftpm.h
+index 979f0ec03..9ed92dac3 100644
+--- a/include/drivers/tpm/ftpm.h
++++ b/include/drivers/tpm/ftpm.h
+@@ -70,6 +70,16 @@ int ftpm_drtm_extend(unsigned int pcr, uint16_t alg, const uint8_t *digest,
+ int ftpm_drtm_cap_unused_banks(uint16_t used_alg, const uint8_t *dce_digest,
+ 			       uint32_t dce_digest_size);
+ 
++/*
++ * SHA-256 of the TPMT_PUBLIC of the EK created at initialisation (with an EK
++ * certificate, FTPM_EK_CA_KEY), the same bytes the OS gets from
++ * TPM2_CreatePrimary with the EK template. A platform can measure it into a
++ * root of trust it reports, e.g. the RSE token, to bind the EK to the
++ * platform. Returns 0, or -ENOENT if there is no EK.
++ */
++#define FTPM_EK_PUBLIC_DIGEST_SIZE	32U
++int ftpm_ek_public_sha256(uint8_t digest[FTPM_EK_PUBLIC_DIGEST_SIZE]);
++
+ /*
+  * Execute a TPM command from EL3 (e.g. by a D-CRTM). Returns the response
+  * length, or 0 on error.
+-- 
+2.55.0
+
