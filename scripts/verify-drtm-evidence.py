@@ -32,6 +32,10 @@
 #   paste <file>...                     print shell commands that recreate the
 #                                       files in the guest, to paste into its
 #                                       console (credential, nonce)
+#   cpak <bl1_2 hash> <out.pem> [--guk <file>] [--pat <token>]
+#                                       derive the RSE CPAK (the IAK that signs
+#                                       the platform token) public key like the
+#                                       RSE runtime, for verify --iak
 #
 # Needs python3-cryptography; tpm2-tools only for make-credential.
 
@@ -52,6 +56,9 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import \
     encode_dss_signature
+from cryptography.hazmat.primitives.ciphers import algorithms
+from cryptography.hazmat.primitives import cmac
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 TPM_ALG_SHA256 = 0x000B
 TPM_ALG_SHA384 = 0x000C
@@ -636,6 +643,72 @@ EVENT_LOG_BEGIN = "-----BEGIN DRTM EVENT LOG-----"
 EVENT_LOG_END = "-----END DRTM EVENT LOG-----"
 
 
+# RSE (TF-M platform/ext/target/arm/rse) CPAK derivation
+LCM_TP_MODES = {"TCI": 0x111155AA, "PCI": 0x2222AA55, "VIRGIN": 0x000033CC}
+# The CM dummy provisioning GUK, rse/common/provisioning/bundle_cm
+RSE_DUMMY_GUK = bytes.fromhex("0123456789012345678901234567890123456789"
+                              "012345678901234567890123")
+P384_N = int("ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf"
+             "581a0db248b0a77aecec196accc52973", 16)
+
+
+def rse_kdf_cmac(key, label, context, out_len=32):
+    """cc3xx_lowlevel_kdf_cmac(): NIST SP 800-108 counter mode with the
+    K0 = CMAC(label || 0 || context || L) of the RSE CryptoCell driver. The
+    label includes the C string terminator."""
+    fixed = label + b"\0" + context + struct.pack("<I", out_len)
+    c = cmac.CMAC(algorithms.AES(key))
+    c.update(fixed)
+    k0 = c.finalize()
+    out = b""
+    for i in range(1, (out_len + 15) // 16 + 1):
+        c = cmac.CMAC(algorithms.AES(key))
+        c.update(struct.pack("<I", i) + fixed + k0)
+        out += c.finalize()
+    return out[:out_len]
+
+
+def rse_cpak(guk, bl1_2_hash, tp_mode, lcs, reprovisioning_bits):
+    """RSE BL1 rse_setup_cpak_seed() and TF-M tfm_plat_get_iak(): the seed
+    comes from the GUK and the boot state SHA-256(tp mode || lcs ||
+    reprovisioning bits || BL1_2 hash), the P-384 key from HKDF-SHA256 of
+    the seed with the PSA key derivation (draw 48 bytes, reject
+    k > n - 2, d = k + 1)."""
+    boot_state = hashlib.sha256(struct.pack("<III", tp_mode, lcs,
+                                            reprovisioning_bits) +
+                                bl1_2_hash).digest()
+    seed = rse_kdf_cmac(guk, b"BL1_CPAK_SEED_DERIVATION\0", boot_state)
+    stream = HKDF(algorithm=hashes.SHA256(), length=48 * 16, salt=None,
+                  info=b"").derive(seed)
+    for i in range(0, len(stream), 48):
+        k = int.from_bytes(stream[i:i + 48], "big")
+        if k <= P384_N - 2:
+            return ec.derive_private_key(k + 1, ec.SECP384R1()).public_key()
+    raise ValueError("no P-384 key in the HKDF output")
+
+
+def cmd_cpak(args):
+    guk = read(args.guk) if args.guk else RSE_DUMMY_GUK
+    bl1_2_hash = read(args.bl1_2_hash)
+    if len(guk) != 32 or len(bl1_2_hash) != 32:
+        sys.exit("the GUK and the BL1_2 hash must be 32 bytes")
+    key = rse_cpak(guk, bl1_2_hash, LCM_TP_MODES[args.tp_mode],
+                   int(args.lcs, 0), int(args.reprovisioning_bits, 0))
+    with open(args.out, "wb") as f:
+        f.write(key.public_bytes(serialization.Encoding.PEM,
+                                 serialization.PublicFormat.SubjectPublicKeyInfo))
+    print("CPAK public key in %s, instance id %s" %
+          (args.out, cca_instance_id(key).hex()))
+    if args.pat:
+        sign1 = find_sign1(cbor_decode(read(args.pat))[0])
+        claims = cbor_decode(sign1[2])[0] if sign1 else {}
+        check(claims.get(256) == cca_instance_id(key),
+              "instance id of %s matches" % args.pat)
+        if failures:
+            sys.exit("not the key of this token: check the BL1_2 hash, GUK, "
+                     "TP mode, lifecycle and reprovisioning bits")
+
+
 def cmd_event_log(args):
     data = bytes.fromhex(
         "".join(uart_last_block(args.log, EVENT_LOG_BEGIN, EVENT_LOG_END)))
@@ -685,7 +758,7 @@ def main():
     p.add_argument("--pat", help="platform attestation token "
                    "(default: <dir>/pat.cbor)")
     p.add_argument("--iak", help="RSE initial attestation public key, the "
-                   "CPAK (PEM, TF-M build: cmake_build/*/bin/cpak_public.pem)")
+                   "CPAK (PEM, from the cpak command)")
     p.add_argument("--ref-component", action="append", metavar="TYPE=HEX",
                    help="reference measurement of a PAT sw component")
     p.set_defaults(func=cmd_verify)
@@ -695,6 +768,19 @@ def main():
     p.add_argument("log", help="saved UART log of the guest")
     p.add_argument("dir")
     p.set_defaults(func=cmd_import)
+
+    p = sub.add_parser("cpak", help="derive the RSE CPAK public key")
+    p.add_argument("bl1_2_hash", help="BL1_2 hash (TF-M build: "
+                   "cmake_build/<variant>/bin/bl1_2_padded_hash.bin)")
+    p.add_argument("out", help="CPAK public key (PEM), for verify --iak")
+    p.add_argument("--guk", help="GUK (default: the RSE dummy CM "
+                   "provisioning GUK)")
+    p.add_argument("--tp-mode", choices=sorted(LCM_TP_MODES), default="TCI")
+    p.add_argument("--lcs", default="3", help="lifecycle state (3: secured)")
+    p.add_argument("--reprovisioning-bits", default="0")
+    p.add_argument("--pat", help="platform token to check the instance id "
+                   "against")
+    p.set_defaults(func=cmd_cpak)
 
     p = sub.add_parser("event-log",
                        help="extract the DRTM Event Log that BL31 printed "
