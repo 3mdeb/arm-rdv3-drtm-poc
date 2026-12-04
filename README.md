@@ -612,11 +612,12 @@ Open points:
   and the PAT bound to the quote, signed by the CPAK from
   `verify-drtm-evidence.py cpak`. TFTF tests the Non-secure `PAT_GET`:
   `PLAT_TFTF_TESTS=firme-service ./build-scripts/build-test-tf-a-tests.sh -p rdv3 all`;
-* the `FTPM_EK` and `FTPM_AK` bindings (TF-A 0036-0038) are not tested on
-  the FVP yet;
 * OSFV's `firme-attestation` tests (`arm-rdv3-fvp-drtm` platform config) use
-  the firmware AK with the `firme-rdv3` Veraison scheme, references from the
-  first boot (trust on first use); the `DLME_EP` event data holds an
+  the firmware AK with the `firme-rdv3` Veraison scheme (`veraison-schemes`,
+  `ssh://git@git.3mdeb.com:2222/3mdeb/veraison-schemes.git`, pinned in
+  `pinned-rdv3-drtm.xml`), references from the first boot (trust on first
+  use), and check the `FTPM_EK` and `FTPM_AK` bindings (TF-A 0036-0038)
+  across a restart of the model; the `DLME_EP` event data holds an
   address, so if it differs from boot to boot, the quoted PCR 18 does too and
   the PCR digest reference of one boot does not hold for the next;
 * reference values: verify checks the evidence for consistency; the
