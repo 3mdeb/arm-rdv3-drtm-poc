@@ -10,9 +10,9 @@ IMG=$(realpath "$1")
 POC=$(cd "$(dirname "$0")/.." && pwd)
 KDIR=${2:-$POC/kernel}
 
-if fuser "$IMG" >/dev/null 2>&1; then
-	echo "$IMG is in use, stop the FVP first:" >&2
-	fuser -v "$IMG" >&2 || true
+# shellcheck source=lib-rootfs.sh
+. "$POC/scripts/lib-rootfs.sh"
+if image_in_use "$IMG"; then
 	exit 1
 fi
 

@@ -15,13 +15,14 @@
 #
 # Usage: add-guest-tools.sh <image.raw>
 # Env:
-#   PACKAGES="..."   packages to add (default: tpm2-tools libtss2-tcti-device0t64)
+#   PACKAGES="..."   packages to add (default: tpm2-tools libtss2-tcti-device0t64
+#                    xxd, which OSFV's FIRME attestation tests use)
 #   SCRIPTS_ONLY=1   only update the guest scripts
 set -euo pipefail
 
 IMG=$(realpath "$1")
 POC=$(cd "$(dirname "$0")/.." && pwd)
-PACKAGES=${PACKAGES:-tpm2-tools libtss2-tcti-device0t64}
+PACKAGES=${PACKAGES:-tpm2-tools libtss2-tcti-device0t64 xxd}
 SCRIPTS_ONLY=${SCRIPTS_ONLY:-0}
 export PATH=$PATH:/sbin:/usr/sbin
 
@@ -30,14 +31,12 @@ tools="debugfs sfdisk python3 e2fsck"
 for t in $tools; do
 	command -v "$t" >/dev/null || { echo "missing tool: $t" >&2; exit 1; }
 done
-if command -v fuser >/dev/null && fuser "$IMG" >/dev/null 2>&1; then
-	echo "$IMG is in use, stop the FVP first:" >&2
-	fuser -v "$IMG" >&2 || true
+# shellcheck source=lib-rootfs.sh
+. "$(dirname "$0")/lib-rootfs.sh"
+if image_in_use "$IMG"; then
 	exit 1
 fi
 
-# shellcheck source=lib-rootfs.sh
-. "$(dirname "$0")/lib-rootfs.sh"
 rootfs_open "$IMG"
 dfs() { debugfs -R "$1" "$ROOTFS" 2>/dev/null; }
 

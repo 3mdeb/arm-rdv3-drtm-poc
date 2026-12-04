@@ -118,16 +118,14 @@ else
 		rm -f "$WORK/$NAME.tar.xz"
 	fi
 fi
-if command -v fuser >/dev/null && fuser "$IMG" >/dev/null 2>&1; then
-	echo "$IMG is in use, stop the FVP first:" >&2
-	fuser -v "$IMG" >&2 || true
+# shellcheck source=lib-rootfs.sh
+. "$POC/scripts/lib-rootfs.sh"
+if image_in_use "$IMG"; then
 	exit 1
 fi
 echo "image: $IMG"
 
 # Root file system, journal recovered if the image was not shut down cleanly
-# shellcheck source=lib-rootfs.sh
-. "$POC/scripts/lib-rootfs.sh"
 rootfs_open "$IMG"
 dfs() { debugfs -R "$1" "$ROOTFS" 2>/dev/null; }
 

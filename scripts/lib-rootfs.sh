@@ -1,6 +1,6 @@
 # Helpers for editing the ext4 root file system of a Debian cloud raw image
-# with debugfs, without root. Sourced by build-drtm-debian-image.sh and
-# configure-image.sh.
+# with debugfs, without root, and the check that nothing uses the image.
+# Sourced by the scripts that edit the image.
 #
 # debugfs ignores the ext4 journal. If the image was not shut down cleanly
 # (e.g. the FVP was killed), the journal holds changes that the kernel replays
@@ -69,4 +69,26 @@ rootfs_check() {
 		echo "e2fsck reports errors on $ROOTFS" >&2
 		exit 1
 	fi
+}
+
+# image_in_use <image>: whether a process, such as the FVP, has the image
+# open, and if so tells which ones. virtiofsd does not count: when the work
+# directory is shared into a VM through virtio-fs, the host's virtiofsd keeps
+# a handle of every file the VM looked up, without using it.
+# IMAGE_IN_USE_IGNORE, an extended regular expression of process names, sets
+# what does not count (default: ^virtiofsd$).
+image_in_use() {
+	local img=$1 pid comm users=()
+	command -v fuser >/dev/null || return 1
+	for pid in $(fuser "$img" 2>/dev/null); do
+		pid=${pid//[!0-9]/}
+		[ -n "$pid" ] || continue
+		comm=$(cat "/proc/$pid/comm" 2>/dev/null) || continue
+		[[ $comm =~ ${IMAGE_IN_USE_IGNORE-^virtiofsd$} ]] && continue
+		users+=("$pid")
+	done
+	[ "${#users[@]}" -gt 0 ] || return 1
+	echo "$img is in use, stop the FVP first:" >&2
+	ps -o pid=,args= -p "$(IFS=,; echo "${users[*]}")" >&2 || true
+	return 0
 }

@@ -9,6 +9,12 @@
 # systemd-firstboot has nothing to ask. /etc/machine-id is left alone, so the
 # rest of the first boot setup still runs.
 #
+# It also sets the GRUB menu timeout, 5 s in the image, which the FVP counts
+# far slower than real time: in /boot/grub/grub.cfg for the next boot, and in
+# /etc/default/grub and its grub.d drop-ins, which override it, for the
+# update-grub of install-rebuilt-kernel.sh. With timeout 0 the menu does not
+# show; install-rebuilt-kernel.sh still picks the entry of one boot.
+#
 # No root needed: the image is edited with debugfs -w (an unclean root file
 # system is recovered first, see lib-rootfs.sh). The FVP must not be running.
 #
@@ -17,25 +23,25 @@
 #   ROOT_PASSWORD=<pw>  root password (default "debian"; empty: leave it)
 #   KEYMAP=<map>        console keymap if none is set (default "us")
 #   TIMEZONE=<zone>     timezone if none is set (default "Etc/UTC")
+#   GRUB_TIMEOUT=<s>    GRUB menu timeout (default 0; empty: leave it)
 set -euo pipefail
 
 IMG=$(realpath "$1")
 ROOT_PASSWORD=${ROOT_PASSWORD-debian}
 KEYMAP=${KEYMAP:-us}
 TIMEZONE=${TIMEZONE:-Etc/UTC}
+GRUB_TIMEOUT=${GRUB_TIMEOUT-0}
 export PATH=$PATH:/sbin:/usr/sbin
 
 for t in debugfs sfdisk python3 openssl e2fsck; do
 	command -v "$t" >/dev/null || { echo "missing tool: $t" >&2; exit 1; }
 done
-if command -v fuser >/dev/null && fuser "$IMG" >/dev/null 2>&1; then
-	echo "$IMG is in use, stop the FVP first:" >&2
-	fuser -v "$IMG" >&2 || true
+# shellcheck source=lib-rootfs.sh
+. "$(dirname "$0")/lib-rootfs.sh"
+if image_in_use "$IMG"; then
 	exit 1
 fi
 
-# shellcheck source=lib-rootfs.sh
-. "$(dirname "$0")/lib-rootfs.sh"
 rootfs_open "$IMG"
 dfs() { debugfs -R "$1" "$ROOTFS" 2>/dev/null; }
 exists() { dfs "stat $1" | grep '^Inode:' >/dev/null; }
@@ -90,6 +96,34 @@ if ! exists /etc/localtime; then
 	echo "$TIMEZONE" > "$TMP/timezone"
 	write_file "$TMP/timezone" /etc/timezone 644 0 0 >> "$CMDS"
 	echo "timezone: $TIMEZONE"
+fi
+if [ -n "$GRUB_TIMEOUT" ]; then
+	case $GRUB_TIMEOUT in
+	*[!0-9]*) echo "GRUB_TIMEOUT must be a number of seconds" >&2; exit 1 ;;
+	esac
+	grub_files="/boot/grub/grub.cfg /etc/default/grub"
+	for f in $(dfs "ls -p /etc/default/grub.d" | awk -F/ '$6 ~ /\.cfg$/ {print $6}'); do
+		grub_files="$grub_files /etc/default/grub.d/$f"
+	done
+	for f in $grub_files; do
+		exists "$f" || continue
+		local_f=$TMP/$(echo "$f" | tr / _)
+		dfs "dump $f $local_f"
+		mode=$(dfs "stat $f" | sed -n 's/.*Mode: *0*\([0-7]\{3\}\).*/\1/p')
+		if [ "$f" = /boot/grub/grub.cfg ]; then
+			# Every timeout of the 00_header block, recordfail's too
+			sed -i "s/^\([[:space:]]*set timeout=\)[0-9]*[[:space:]]*$/\1$GRUB_TIMEOUT/" "$local_f"
+		else
+			sed -i "s/^\(GRUB_TIMEOUT\|GRUB_RECORDFAIL_TIMEOUT\)=.*/\1=$GRUB_TIMEOUT/" "$local_f"
+		fi
+		if [ "$f" = /etc/default/grub ]; then
+			grep -q '^GRUB_TIMEOUT=' "$local_f" || echo "GRUB_TIMEOUT=$GRUB_TIMEOUT" >> "$local_f"
+			grep -q '^GRUB_RECORDFAIL_TIMEOUT=' "$local_f" ||
+				echo "GRUB_RECORDFAIL_TIMEOUT=$GRUB_TIMEOUT" >> "$local_f"
+		fi
+		write_file "$local_f" "$f" "${mode:-644}" 0 0 >> "$CMDS"
+	done
+	echo "GRUB timeout: $GRUB_TIMEOUT s"
 fi
 
 if [ -s "$CMDS" ]; then

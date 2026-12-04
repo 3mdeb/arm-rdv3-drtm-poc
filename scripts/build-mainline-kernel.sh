@@ -66,13 +66,11 @@ if [ "$IMG" = - ]; then
 	[ "${NO_INJECT:-0}" = 1 ] && [ -n "${CONFIG:-}" ] ||
 		{ echo "without an image, set CONFIG= and NO_INJECT=1" >&2; exit 1; }
 else
-	if command -v fuser >/dev/null && fuser "$IMG" >/dev/null 2>&1; then
-		echo "$IMG is in use, stop the FVP first:" >&2
-		fuser -v "$IMG" >&2 || true
-		exit 1
-	fi
 	# shellcheck source=lib-rootfs.sh
 	. "$POC/scripts/lib-rootfs.sh"
+	if image_in_use "$IMG"; then
+		exit 1
+	fi
 	rootfs_open "$IMG"
 fi
 dfs() { debugfs -R "$1" "$ROOTFS" 2>/dev/null; }

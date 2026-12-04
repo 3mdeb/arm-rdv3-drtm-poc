@@ -77,13 +77,11 @@ while read -r fn sha ver; do
 done < "$WORK/debs.list"
 
 step "4. Inject into $IMG"
-if command -v fuser >/dev/null && fuser "$IMG" >/dev/null 2>&1; then
-	echo "$IMG is in use, stop the FVP first:" >&2
-	fuser -v "$IMG" >&2 || true
-	exit 1
-fi
 # shellcheck source=lib-rootfs.sh
 . "$POC/scripts/lib-rootfs.sh"
+if image_in_use "$IMG"; then
+	exit 1
+fi
 rootfs_open "$IMG"
 dfs() { debugfs -R "$1" "$ROOTFS" 2>/dev/null; }
 FREE=$(dfs stats | awk -F: '/^Free blocks/ { f = $2 } /^Block size/ { b = $2 } END { print int(f * b) }')
