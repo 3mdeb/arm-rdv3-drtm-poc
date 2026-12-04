@@ -1,0 +1,71 @@
+From 52c48f62e3776bf55e4b3a78e2716dc55957100e Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Fri, 4 Dec 2026 10:39:06 +0100
+Subject: [PATCH] RSE: RD-V3: allow HUK key derivation to the AP
+
+The EL3 firmware TPM of the drtm-poc derives its Endorsement Primary
+Seed from the RSE hardware unique key, so that its EK is the same on
+every boot (TF-A rse_huk_derive()). The AP may only export public keys
+from the crypto service so far.
+
+Allow the key derivation setup, input bytes, output bytes and abort
+functions, and input key with the HUK only. The builtin key loader
+derives a subkey of the HUK for the caller's client ID before any
+derivation, so the AP gets neither the HUK nor the keys that RSE
+partitions derive from it.
+
+Based on RD-INFRA-2025.07.03 (2c1ffad02).
+---
+ .../rse_comms/rse_comms_permissions_hal.c     | 26 ++++++++++++++++---
+ 1 file changed, 23 insertions(+), 3 deletions(-)
+
+diff --git a/platform/ext/target/arm/rse/neoverse_rd/rdv3/rse_comms/rse_comms_permissions_hal.c b/platform/ext/target/arm/rse/neoverse_rd/rdv3/rse_comms/rse_comms_permissions_hal.c
+index 9fea08c3d..9933d3d04 100644
+--- a/platform/ext/target/arm/rse/neoverse_rd/rdv3/rse_comms/rse_comms_permissions_hal.c
++++ b/platform/ext/target/arm/rse/neoverse_rd/rdv3/rse_comms/rse_comms_permissions_hal.c
+@@ -26,6 +26,7 @@
+ 
+ #ifdef TFM_PARTITION_CRYPTO
+ #include "tfm_crypto_defs.h"
++#include "tfm_builtin_key_ids.h"
+ #endif /*TFM_PARTITION_CRYPTO */
+ 
+ #ifdef TFM_PARTITION_PLATFORM
+@@ -96,12 +97,31 @@ enum tfm_plat_err_t comms_permissions_service_check(psa_handle_t handle,
+ #endif /* TFM_PARTITION_MEASURED_BOOT */
+ #ifdef TFM_PARTITION_CRYPTO
+     case TFM_CRYPTO_HANDLE:
+-        if (in_len >= 1) {
+-            function_id =
+-                ((struct tfm_crypto_pack_iovec *)in_vec[0].base)->function_id;
++        if (in_len >= 1 &&
++            in_vec[0].len >= sizeof(struct tfm_crypto_pack_iovec)) {
++            const struct tfm_crypto_pack_iovec *iov = in_vec[0].base;
++
++            function_id = iov->function_id;
+             switch(function_id) {
+             case (TFM_CRYPTO_EXPORT_PUBLIC_KEY_SID):
+                 return TFM_PLAT_ERR_SUCCESS;
++            /*
++             * Key derivation from the HUK, the only key the AP may derive
++             * from: the EL3 fTPM derives its endorsement seed from it. The
++             * builtin key loader derives a subkey of the HUK for the AP's
++             * client ID first, so the AP never gets the keys that RSE
++             * partitions derive from the HUK.
++             */
++            case (TFM_CRYPTO_KEY_DERIVATION_SETUP_SID):
++            case (TFM_CRYPTO_KEY_DERIVATION_INPUT_BYTES_SID):
++            case (TFM_CRYPTO_KEY_DERIVATION_OUTPUT_BYTES_SID):
++            case (TFM_CRYPTO_KEY_DERIVATION_ABORT_SID):
++                return TFM_PLAT_ERR_SUCCESS;
++            case (TFM_CRYPTO_KEY_DERIVATION_INPUT_KEY_SID):
++                if (iov->key_id == TFM_BUILTIN_KEY_ID_HUK) {
++                    return TFM_PLAT_ERR_SUCCESS;
++                }
++                goto out_err;
+             default:
+                 goto out_err;
+             }
+-- 
+2.55.0
+

@@ -1,0 +1,479 @@
+From a60721315dbb072ccc13202dd5e115b5b7c42069 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Fri, 4 Dec 2026 10:40:34 +0100
+Subject: [PATCH] feat(rdv3): derive the fTPM endorsement seed from the RSE HUK
+
+The fTPM keeps its state in RAM and is manufactured on every cold boot
+with a random Endorsement Primary Seed, so its EK, and the firmware AK, a
+primary of the endorsement hierarchy, change on every boot, which a TPM's
+EK should not. On the FVP the random source, RNDR, even repeats on every
+run, so the EK only seemed stable.
+
+ms-tpm-20-ref takes the EPS from _plat__GetEPS() with USE_PLATFORM_EPS.
+The fTPM now builds with it: ftpm_set_eps() gives the seed for the next
+manufacture, which falls back to a random seed without one, and the
+secure UART tells which one the fTPM took.
+
+lib/psa gets rse_huk_derive(), a client of the key derivation functions
+of the RSE crypto service: HKDF-SHA256 of the RSE hardware unique key
+with a label. The RSE derives a subkey of the HUK for the caller's client
+ID first, so the result is unique to the device and to BL31, and the same
+on every boot. On RD-V3, BL31 brings the AP-RSE comms up before the fTPM
+and derives the 64-byte EPS with the label "TF-A RD-V3 EL3 fTPM EPS v1".
+
+The RSE has to allow the key derivation functions to the AP (drtm-poc
+TF-M patch 0001); without it the derivation fails and the fTPM takes a
+random seed.
+---
+ drivers/tpm/ftpm/ftpm.c                       | 17 ++++
+ .../TpmConfiguration/TpmBuildSwitches.h       |  8 ++
+ drivers/tpm/ftpm/lib/ftpm_config.h            |  6 ++
+ drivers/tpm/ftpm/lib/ftpm_ek.c                |  9 +-
+ drivers/tpm/ftpm/lib/ftpm_lib.c               | 42 ++++++++
+ include/drivers/tpm/ftpm.h                    | 12 +++
+ include/lib/psa/rse_crypto_defs.h             | 17 ++++
+ include/lib/psa/rse_key_derivation.h          | 25 +++++
+ lib/psa/rse_key_derivation.c                  | 95 +++++++++++++++++++
+ .../neoverse_rd/platform/rdv3/platform.mk     |  6 +-
+ .../platform/rdv3/rdv3_bl31_setup.c           | 44 ++++++++-
+ 11 files changed, 271 insertions(+), 10 deletions(-)
+ create mode 100644 include/lib/psa/rse_key_derivation.h
+ create mode 100644 lib/psa/rse_key_derivation.c
+
+diff --git a/drivers/tpm/ftpm/ftpm.c b/drivers/tpm/ftpm/ftpm.c
+index 56c85406a..31f763ce2 100644
+--- a/drivers/tpm/ftpm/ftpm.c
++++ b/drivers/tpm/ftpm/ftpm.c
+@@ -28,6 +28,8 @@ void ftpm_lib_drtm_cap_unused_banks(uint16_t used_alg, const uint8_t *dce_digest
+ 				    uint32_t dce_digest_size);
+ int ftpm_lib_ek_public_sha256(uint8_t *digest);
+ int ftpm_lib_ak_public_sha256(uint8_t *digest);
++int ftpm_lib_set_eps(const uint8_t *seed, uint32_t size);
++bool ftpm_lib_eps_from_platform(void);
+ 
+ /* Run fn(arg) on the given stack (ftpm_stack.S) */
+ uint64_t ftpm_stack_call(void *arg, uint64_t (*fn)(void *), void *stack_top);
+@@ -281,6 +283,16 @@ int ftpm_ak_public_sha256(uint8_t digest[FTPM_EK_PUBLIC_DIGEST_SIZE])
+ 	return 0;
+ }
+ 
++int ftpm_set_eps(const uint8_t *seed, uint32_t size)
++{
++	if (ftpm_ready || (size > FTPM_EPS_SIZE) ||
++	    (ftpm_lib_set_eps(seed, size) != 0)) {
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
+ int ftpm_init(uintptr_t crb_base, uint32_t buf_offset, uint32_t buf_size)
+ {
+ 	uintptr_t buf_pa = crb_base + buf_offset;
+@@ -313,6 +325,11 @@ int ftpm_init(uintptr_t crb_base, uint32_t buf_offset, uint32_t buf_size)
+ 	}
+ 
+ 	ftpm_ready = true;
++	if (ftpm_lib_eps_from_platform()) {
++		NOTICE("fTPM: endorsement seed from the platform (same EK on every boot)\n");
++	} else {
++		WARN("fTPM: random endorsement seed (the EK changes on every cold boot)\n");
++	}
+ 	NOTICE("fTPM: ready (PoC, volatile NV)\n");
+ 
+ 	return 0;
+diff --git a/drivers/tpm/ftpm/lib/config/TpmConfiguration/TpmBuildSwitches.h b/drivers/tpm/ftpm/lib/config/TpmConfiguration/TpmBuildSwitches.h
+index 1d3601994..6f58e254a 100644
+--- a/drivers/tpm/ftpm/lib/config/TpmConfiguration/TpmBuildSwitches.h
++++ b/drivers/tpm/ftpm/lib/config/TpmConfiguration/TpmBuildSwitches.h
+@@ -24,6 +24,14 @@
+ #undef USE_DEBUG_RNG
+ #define USE_DEBUG_RNG			NO
+ 
++/*
++ * The Endorsement Primary Seed comes from _plat__GetEPS() (ftpm_lib.c): the
++ * platform may give a device secret, so the EK is the same on every boot
++ * although the TPM is manufactured on every cold boot.
++ */
++#undef USE_PLATFORM_EPS
++#define USE_PLATFORM_EPS		YES
++
+ /* Start-up checks that need a hosted C library or take too long at EL3 */
+ #undef LIBRARY_COMPATIBILITY_CHECK
+ #define LIBRARY_COMPATIBILITY_CHECK	NO
+diff --git a/drivers/tpm/ftpm/lib/ftpm_config.h b/drivers/tpm/ftpm/lib/ftpm_config.h
+index ddfbebf15..b1daeb6b2 100644
+--- a/drivers/tpm/ftpm/lib/ftpm_config.h
++++ b/drivers/tpm/ftpm/lib/ftpm_config.h
+@@ -19,4 +19,10 @@
+ #undef TPM_ALG_ID
+ #undef TCG_DIGEST_SIZE
+ 
++/*
++ * The platform EPS hook of Hierarchy.c (USE_PLATFORM_EPS), which
++ * ms-tpm-20-ref calls but does not declare: see ftpm_lib.c.
++ */
++void _plat__GetEPS(unsigned short size, unsigned char *endorsement_seed);
++
+ #endif /* FTPM_CONFIG_H */
+diff --git a/drivers/tpm/ftpm/lib/ftpm_ek.c b/drivers/tpm/ftpm/lib/ftpm_ek.c
+index 62fbb8839..982ba854c 100644
+--- a/drivers/tpm/ftpm/lib/ftpm_ek.c
++++ b/drivers/tpm/ftpm/lib/ftpm_ek.c
+@@ -5,10 +5,11 @@
+  *
+  * EK certificate provisioning for the EL3 fTPM (PoC).
+  *
+- * The TPM state is volatile, so the TPM is manufactured on every cold boot
+- * and gets a new Endorsement Primary Seed, i.e. a new EK. During BL31 setup,
+- * after TPM_Manufacture() and before the TPM is handed to the normal world,
+- * this code:
++ * The TPM state is volatile, so the TPM is manufactured on every cold boot.
++ * Its EK is the same on every boot if the platform gives the Endorsement
++ * Primary Seed (ftpm_set_eps()), else new on every boot, and so is its
++ * certificate. During BL31 setup, after TPM_Manufacture() and before the TPM
++ * is handed to the normal world, this code:
+  *
+  *  - starts the TPM (TPM2_Startup(CLEAR)),
+  *  - creates the ECC NIST P-384 EK from the TCG EK Credential Profile
+diff --git a/drivers/tpm/ftpm/lib/ftpm_lib.c b/drivers/tpm/ftpm/lib/ftpm_lib.c
+index 6f0f4207a..10e82d844 100644
+--- a/drivers/tpm/ftpm/lib/ftpm_lib.c
++++ b/drivers/tpm/ftpm/lib/ftpm_lib.c
+@@ -19,6 +19,44 @@
+ #include "Manufacture_fp.h"
+ 
+ int ftpm_lib_provision_ek(void);
++
++/*
++ * Endorsement Primary Seed from the platform (ftpm_set_eps()), used by the
++ * next manufacture and then cleared. Without one the seed is random, as in
++ * ms-tpm-20-ref without USE_PLATFORM_EPS.
++ */
++#define FTPM_EPS_MAX_SIZE	64U
++
++static uint8_t platform_eps[FTPM_EPS_MAX_SIZE];
++static uint32_t platform_eps_size;
++static bool eps_from_platform;
++
++int ftpm_lib_set_eps(const uint8_t *seed, uint32_t size)
++{
++	if ((seed == NULL) || (size == 0U) || (size > sizeof(platform_eps))) {
++		return -1;
++	}
++	memcpy(platform_eps, seed, size);
++	platform_eps_size = size;
++
++	return 0;
++}
++
++/* Whether the last manufacture took the EPS from the platform */
++bool ftpm_lib_eps_from_platform(void)
++{
++	return eps_from_platform;
++}
++
++void _plat__GetEPS(unsigned short size, unsigned char *endorsement_seed)
++{
++	eps_from_platform = (platform_eps_size >= size);
++	if (eps_from_platform) {
++		memcpy(endorsement_seed, platform_eps, size);
++	} else {
++		CryptRandomGenerate(size, endorsement_seed);
++	}
++}
+ int ftpm_lib_ek_public_sha256(uint8_t *digest);
+ int ftpm_lib_ak_public_sha256(uint8_t *digest);
+ 
+@@ -56,6 +94,10 @@ int ftpm_lib_init(void)
+ 		return -2;
+ 	}
+ 
++	/* The TPM keeps its own copy of the seed */
++	memset(platform_eps, 0, sizeof(platform_eps));
++	platform_eps_size = 0U;
++
+ 	_plat__Signal_PowerOn();
+ 	/* Runs _TPM_Init(); TPM2_Startup is left to firmware or the OS */
+ 	_plat__Signal_Reset();
+diff --git a/include/drivers/tpm/ftpm.h b/include/drivers/tpm/ftpm.h
+index f36758fbb..fa688ec53 100644
+--- a/include/drivers/tpm/ftpm.h
++++ b/include/drivers/tpm/ftpm.h
+@@ -43,6 +43,18 @@ typedef struct {
+  */
+ int ftpm_init(uintptr_t crb_base, uint32_t buf_offset, uint32_t buf_size);
+ 
++/*
++ * Endorsement Primary Seed (EPS) for the manufacture in ftpm_init(): call
++ * before it. The TPM is manufactured on every cold boot, so with a random
++ * EPS the EK changes on every boot; a seed the platform derives from a
++ * device secret, which only the firmware can get, makes the EK the same on
++ * every boot, as a TPM's EK should be. The fTPM uses the first bytes of the
++ * seed that its primary seeds need (at most FTPM_EPS_SIZE), and falls back to
++ * a random EPS if the seed is shorter. Returns 0, or -EINVAL.
++ */
++#define FTPM_EPS_SIZE			64U
++int ftpm_set_eps(const uint8_t *seed, uint32_t size);
++
+ /* Handle a CRB start request issued by the normal world. Returns SMC_OK. */
+ uint64_t ftpm_crb_start(void);
+ 
+diff --git a/include/lib/psa/rse_crypto_defs.h b/include/lib/psa/rse_crypto_defs.h
+index 9e81f5c26..a38d489d9 100644
+--- a/include/lib/psa/rse_crypto_defs.h
++++ b/include/lib/psa/rse_crypto_defs.h
+@@ -14,6 +14,23 @@
+ /* Value identifying random number generating API */
+ #define RSE_CRYPTO_GENERATE_RANDOM_SID		(uint16_t)(0x100)
+ 
++/*
++ * Key derivation functions of the RSE crypto service (TF-M
++ * tfm_crypto_func_sid_t, group TFM_CRYPTO_GROUP_ID_KEY_DERIVATION)
++ */
++#define RSE_CRYPTO_KEY_DERIVATION_SETUP_SID		(uint16_t)(0x901)
++#define RSE_CRYPTO_KEY_DERIVATION_INPUT_BYTES_SID	(uint16_t)(0x904)
++#define RSE_CRYPTO_KEY_DERIVATION_INPUT_KEY_SID		(uint16_t)(0x905)
++#define RSE_CRYPTO_KEY_DERIVATION_OUTPUT_BYTES_SID	(uint16_t)(0x908)
++#define RSE_CRYPTO_KEY_DERIVATION_ABORT_SID		(uint16_t)(0x90A)
++
++/*
++ * TF-M builtin key ID of the RSE hardware unique key (TFM_BUILTIN_KEY_ID_HUK):
++ * an HKDF-SHA256 secret that never leaves the RSE. A caller only gets
++ * derivations from a subkey the RSE derives for its client ID.
++ */
++#define RSE_BUILTIN_KEY_ID_HUK		(psa_key_id_t)(0x7FFF815CU)
++
+ /*
+  * This type is used to overcome a limitation within RSE firmware in the number of maximum
+  * IOVECs it can use especially in psa_aead_encrypt and psa_aead_decrypt.
+diff --git a/include/lib/psa/rse_key_derivation.h b/include/lib/psa/rse_key_derivation.h
+new file mode 100644
+index 000000000..2ac8976aa
+--- /dev/null
++++ b/include/lib/psa/rse_key_derivation.h
+@@ -0,0 +1,25 @@
++/*
++ * Copyright (c) 2026, 3mdeb. All rights reserved.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++#ifndef RSE_KEY_DERIVATION_H
++#define RSE_KEY_DERIVATION_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include "psa/error.h"
++
++/*
++ * Derive out_len bytes from the RSE hardware unique key (HUK) with
++ * HKDF-SHA256 and the label as info. The RSE first derives a subkey of the
++ * HUK for the caller's client ID, so the bytes are unique to the device and
++ * to the AP client, and the same on every boot. The RSE must allow the key
++ * derivation functions of its crypto service to the AP.
++ */
++psa_status_t rse_huk_derive(const uint8_t *label, size_t label_len,
++			    uint8_t *out, size_t out_len);
++
++#endif /* RSE_KEY_DERIVATION_H */
+diff --git a/lib/psa/rse_key_derivation.c b/lib/psa/rse_key_derivation.c
+new file mode 100644
+index 000000000..da22c9ddf
+--- /dev/null
++++ b/lib/psa/rse_key_derivation.c
+@@ -0,0 +1,95 @@
++/*
++ * Copyright (c) 2026, 3mdeb. All rights reserved.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ *
++ * Client of the key derivation functions of the RSE crypto service, packed
++ * as TF-M's psa_key_derivation_*() client functions pack them.
++ */
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include <psa/client.h>
++#include <psa/crypto_types.h>
++#include <psa/crypto_values.h>
++#include <psa_manifest/sid.h>
++#include <rse_crypto_defs.h>
++#include <rse_key_derivation.h>
++
++static psa_status_t rse_kd_call(struct rse_crypto_pack_iovec *iov,
++				const void *in, size_t in_len,
++				void *out, size_t out_len)
++{
++	psa_invec in_vec[] = {
++		{.base = iov, .len = sizeof(*iov)},
++		{.base = in, .len = in_len},
++	};
++	psa_outvec out_vec[] = {
++		{.base = out, .len = out_len},
++	};
++	psa_status_t status;
++
++	do {
++		status = psa_call(RSE_CRYPTO_HANDLE, PSA_IPC_CALL,
++				  in_vec, (in != NULL) ? 2U : 1U,
++				  out_vec, (out != NULL) ? 1U : 0U);
++	} while (status == PSA_OPERATION_INCOMPLETE);
++
++	return status;
++}
++
++psa_status_t rse_huk_derive(const uint8_t *label, size_t label_len,
++			    uint8_t *out, size_t out_len)
++{
++	struct rse_crypto_pack_iovec iov = {
++		.function_id = RSE_CRYPTO_KEY_DERIVATION_SETUP_SID,
++		.alg = PSA_ALG_HKDF(PSA_ALG_SHA_256),
++	};
++	uint32_t handle = 0U;
++	psa_status_t status;
++
++	if ((label == NULL) || (label_len == 0U) || (out == NULL) ||
++	    (out_len == 0U)) {
++		return PSA_ERROR_INVALID_ARGUMENT;
++	}
++
++	status = rse_kd_call(&iov, NULL, 0U, &handle, sizeof(handle));
++	if (status != PSA_SUCCESS) {
++		return status;
++	}
++
++	iov = (struct rse_crypto_pack_iovec){
++		.function_id = RSE_CRYPTO_KEY_DERIVATION_INPUT_KEY_SID,
++		.key_id = RSE_BUILTIN_KEY_ID_HUK,
++		.step = PSA_KEY_DERIVATION_INPUT_SECRET,
++		.op_handle = handle,
++	};
++	status = rse_kd_call(&iov, NULL, 0U, NULL, 0U);
++
++	if (status == PSA_SUCCESS) {
++		iov = (struct rse_crypto_pack_iovec){
++			.function_id = RSE_CRYPTO_KEY_DERIVATION_INPUT_BYTES_SID,
++			.step = PSA_KEY_DERIVATION_INPUT_INFO,
++			.op_handle = handle,
++		};
++		status = rse_kd_call(&iov, label, label_len, NULL, 0U);
++	}
++
++	if (status == PSA_SUCCESS) {
++		iov = (struct rse_crypto_pack_iovec){
++			.function_id = RSE_CRYPTO_KEY_DERIVATION_OUTPUT_BYTES_SID,
++			.op_handle = handle,
++		};
++		status = rse_kd_call(&iov, NULL, 0U, out, out_len);
++	}
++
++	/* Free the operation in the RSE, after the output or a failure */
++	iov = (struct rse_crypto_pack_iovec){
++		.function_id = RSE_CRYPTO_KEY_DERIVATION_ABORT_SID,
++		.op_handle = handle,
++	};
++	(void)rse_kd_call(&iov, NULL, 0U, &handle, sizeof(handle));
++
++	return status;
++}
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk b/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
+index 77797d70b..1822ffa5e 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
+@@ -57,8 +57,10 @@ $(error NRD_EL3_FTPM=1 is not supported with PLAT_RESET_TO_BL31=1)
+ endif
+ $(eval $(call add_define_val,EL3_FTPM_SUPPORT,1))
+ include drivers/tpm/ftpm/ftpm.mk
+-# BL31 measures the fTPM EK into an RSE slot (rdv3_bl31_setup.c)
+-BL31_SOURCES		+=	lib/psa/measured_boot.c
++# BL31 derives the fTPM endorsement seed from the RSE HUK and measures the
++# fTPM EK and AK into RSE slots (rdv3_bl31_setup.c)
++BL31_SOURCES		+=	lib/psa/measured_boot.c				\
++				lib/psa/rse_key_derivation.c
+ endif
+ 
+ # DRTM (experimental in TF-A). With NRD_EL3_FTPM=1 the DRTM measurements are
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl31_setup.c b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl31_setup.c
+index 3116194b4..6e8b8cc15 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl31_setup.c
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl31_setup.c
+@@ -15,6 +15,8 @@
+ #include <drivers/measured_boot/metadata.h>
+ #include <drivers/tpm/ftpm.h>
+ #include <lib/psa/measured_boot.h>
++#include <lib/psa/rse_key_derivation.h>
++#include <lib/utils.h>
+ #include <psa/crypto_types.h>
+ #include <psa/crypto_values.h>
+ #endif
+@@ -239,6 +241,31 @@ static void rdv3_measure_ftpm_key(uint8_t slot, const char *sw_type,
+ 	NOTICE("fTPM: %s measured into RSE slot %u\n", sw_type, slot);
+ }
+ 
++/*
++ * The fTPM's Endorsement Primary Seed: HKDF-SHA256 of the RSE hardware unique
++ * key, through the subkey the RSE derives for BL31's client ID, with this
++ * label. The EPS, and so the EK and the firmware AK, are then unique to the
++ * device and the same on every boot. Changing the label changes them.
++ */
++#define RDV3_FTPM_EPS_LABEL		"TF-A RD-V3 EL3 fTPM EPS v1"
++
++static void rdv3_ftpm_set_eps(void)
++{
++	static const char label[] = RDV3_FTPM_EPS_LABEL;
++	uint8_t eps[FTPM_EPS_SIZE];
++	psa_status_t status;
++
++	status = rse_huk_derive((const uint8_t *)label, sizeof(label) - 1U,
++				eps, sizeof(eps));
++	if (status != PSA_SUCCESS) {
++		ERROR("fTPM: cannot derive the endorsement seed from the RSE HUK (%d)\n",
++		      status);
++	} else if (ftpm_set_eps(eps, sizeof(eps)) != 0) {
++		ERROR("fTPM: cannot set the endorsement seed\n");
++	}
++	zeromem(eps, sizeof(eps));
++}
++
+ static void rdv3_measure_ftpm_keys(void)
+ {
+ 	rdv3_measure_ftpm_key(RDV3_FTPM_EK_MBOOT_SLOT, RDV3_FTPM_EK_SW_TYPE,
+@@ -259,7 +286,19 @@ void bl31_platform_setup(void)
+ 	 * the global aborts need not be configured to allow the components in
+ 	 * system control block send transations downstream to SMMUv3.
+ 	 */
++	int rse_comms_rc = plat_rse_comms_init();
++
++	if (rse_comms_rc != 0) {
++		WARN("Failed initializing AP-RSE comms.\n");
++	}
+ #if NRD_EL3_FTPM
++	/*
++	 * The endorsement seed comes from the RSE, so the AP-RSE comms come up
++	 * first; without them the fTPM falls back to a random seed.
++	 */
++	if (rse_comms_rc == 0) {
++		rdv3_ftpm_set_eps();
++	}
+ 	/* A failing fTPM is reported through the CRB error bit */
+ 	(void)ftpm_init(NRD_EL3_FTPM_CRB_BASE, NRD_EL3_FTPM_CRB_BUF_OFFSET,
+ 			NRD_EL3_FTPM_CRB_BUF_SIZE);
+@@ -309,11 +348,8 @@ void bl31_platform_setup(void)
+ #endif /* NRD_PLATFORM_VARIANT == 2 */
+ 	nrd_bl31_common_platform_setup();
+ 
+-	if (plat_rse_comms_init() != 0) {
+-		WARN("Failed initializing AP-RSE comms.\n");
+-	}
+ #if NRD_EL3_FTPM
+-	else {
++	if (rse_comms_rc == 0) {
+ 		rdv3_measure_ftpm_keys();
+ 	}
+ #endif
+-- 
+2.55.0
+

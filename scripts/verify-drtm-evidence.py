@@ -8,6 +8,9 @@
 #     with the verifier nonce, signed by an attestation key (AK);
 #   - the EK certificate of the fTPM (NV 0x01C00016), issued by BL31 with the
 #     test EK CA, and a credential activation that ties the AK to that EK;
+#     or, with the AK BL31 made persistent (fw-keys, TF-A 0038), the FTPM_AK
+#     software component of the PAT, which binds that AK to the platform
+#     without a credential activation;
 #   - the platform attestation token (PAT) from FIRME_ATTEST_PAT_GET, signed
 #     by RSE, whose challenge is SHA-384(quote.msg || quote.sig). Its software
 #     components vouch for the firmware (BL31 runs the DRTM DCE and the fTPM);
@@ -376,6 +379,8 @@ def find_sign1(item):
 
 # Software type of the fTPM EK measurement in the RSE token
 FTPM_EK_SW_TYPE = "FTPM_EK"
+# ... and of the AK BL31 makes persistent (TF-A 0038)
+FTPM_AK_SW_TYPE = "FTPM_AK"
 SW_COMPONENT_KEYS = {1: "type", 2: "measurement", 4: "version",
                      5: "signer-id", 6: "hash-alg"}
 
@@ -474,10 +479,15 @@ def cmd_verify(args):
 
     print("Attestation key")
     ak, _ = ak_checks(d)
+    fw_ak = os.path.exists(os.path.join(d, "ak.handle"))
     if args.secret:
         got = os.path.join(d, "secret.bin")
         check(os.path.exists(got) and read(got) == read(args.secret),
               "credential activated: AK is in the TPM of the certified EK")
+    elif fw_ak:
+        info("firmware AK (%s): the token's %s component binds it" %
+             (read(os.path.join(d, "ak.handle")).decode().strip(),
+              FTPM_AK_SW_TYPE))
     else:
         info("no --secret: AK not tied to the certified EK")
 
@@ -576,6 +586,22 @@ def cmd_verify(args):
                 check(len(ek_comps) == 1 and
                       ek_comps[0].get(2) == ek_measurement,
                       "token binds the EK of ek.pub (%s)" % FTPM_EK_SW_TYPE)
+            # ... and the AK it made persistent (TF-A 0038)
+            ak_measurement = hashlib.sha256(
+                bytes(32) + hashlib.sha256(ak["area"]).digest()).digest()
+            ak_comps = [c for c in claims.get(2399, [])
+                        if c.get(1) == FTPM_AK_SW_TYPE]
+            if fw_ak and not ak_comps:
+                bad("no %s software component: the token does not bind the "
+                    "firmware AK (firmware without TF-A 0038)" %
+                    FTPM_AK_SW_TYPE)
+            elif fw_ak:
+                check(len(ak_comps) == 1 and
+                      ak_comps[0].get(2) == ak_measurement,
+                      "token binds the AK of ak.pub (%s)" % FTPM_AK_SW_TYPE)
+            elif ak_comps:
+                info("AK of keys, not the firmware's: %s not checked" %
+                     FTPM_AK_SW_TYPE)
             for spec in args.ref_component or []:
                 ctype, value = spec.split("=", 1)
                 match = [c for c in claims.get(2399, [])

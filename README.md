@@ -15,6 +15,7 @@ see [FIRME attestation with DRTM evidence](#firme-attestation-with-drtm-evidence
   - `patches/tf-a/`: BSD-3-Clause (Trusted Firmware-A)
   - `patches/edk2-platforms/`: BSD-2-Clause-Patent (EDK2)
   - `patches/tf-a-tests/`: BSD-3-Clause (TF-A Tests)
+  - `patches/tf-m/`: BSD-3-Clause (Trusted Firmware-M)
   - `patches/build-scripts/`, `patches/container-scripts/`: the license of
     Arm's reference-design scripts
   - `kernel/drtm-patches/`: GPL-2.0-only (Linux kernel)
@@ -51,7 +52,7 @@ repo init -u https://github.com/3mdeb/infra-refdesign-manifests -m pinned-rdv3-d
 repo sync -c -j $(nproc) --fetch-submodules --force-sync --no-clone-bundle
 ```
 
-### 2. Patch tf-a, edk2-platforms, tf-a-tests, build-scripts and container-scripts
+### 2. Patch tf-a, edk2-platforms, tf-a-tests, build-scripts, container-scripts and tf-m
 
 ```sh
 drtm-poc/scripts/apply-patches.sh
@@ -146,8 +147,10 @@ runs inside BL31. The OS uses the standard TCG CRB interface with ACPI TPM2
 start method 11: it writes the command into the CRB buffer, sets START and
 issues SiP SMC `0x82000200`; BL31 runs the command and clears START.
 This is PoC code: the TPM NV state is volatile (re-manufactured on every cold
-boot, so EK/SRK change each boot), and entropy falls back to a timer-seeded
-PRNG when FEAT_RNG is not implemented.
+boot, so the SRK changes each boot), and entropy falls back to a timer-seeded
+PRNG when FEAT_RNG is not implemented. The EK stays the same across boots: on
+RD-V3 the endorsement seed comes from the RSE hardware unique key, see
+[Endorsement seed](#endorsement-seed-tf-a-0039-tf-m-0001).
 
 ### Memory layout (`NRD_EL3_FTPM=1`)
 
@@ -181,12 +184,13 @@ Upstream also disables `TPM2_CertifyX509` by default (`CC_CertifyX509`).
 ```sh
 ms-tpm-20-ref  ee21db0a941decd3cac67925ea3310873af60ab3 (main, TPM 2.0 v1.83)
   external/wolfssl  9c87f979a7f1d3a6d786b260653d566c1d31a1c4 (submodule)
-tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (37 patches)
+tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (39 patches)
 rmm               upstream 2daea41fca407d18a9e56e8e64482c1912972504 (no patches)
 tf-a-tests        upstream 272b8ce49111b6e7ac730faff726d2d057db4617 + patches/tf-a-tests/ (3 patches)
 edk2-platforms    RD-INFRA-2025.07.03 + patches/edk2-platforms/    (4 patches)
 build-scripts     RD-INFRA-2025.07.03 + patches/build-scripts/     (5 patches)
 container-scripts RD-INFRA-2024.12.20 + patches/container-scripts/ (2 patches)
+tf-m              RD-INFRA-2025.07.03 + patches/tf-m/              (1 patch)
 ```
 
 tf-a is upstream TF-A (`git.trustedfirmware.org/TF-A/trusted-firmware-a`,
@@ -207,6 +211,8 @@ exclusions). The tf-a series has four parts:
 | 0035      | this PoC, FIRME attestation     | rdv3: an OP_CONFLICT retry of `PAT_GET` (RSE request pending) redoes the RSE call with the challenge of the request instead of an empty one                                                    |
 | 0036      | this PoC, EK binding            | fTPM: `ftpm_ek_public_sha256()`, the SHA-256 of the EK `TPMT_PUBLIC` created with the EK certificate                                                                                           |
 | 0037      | this PoC, EK binding            | rdv3: BL31 extends RSE slot 15 with it (`FTPM_EK`, SHA-256) and locks the slot, so every platform token binds the EK                                                                           |
+| 0038      | this PoC, AK binding            | fTPM: BL31 creates a restricted ECDSA P-384 AK, persistent at `0x81010100`, and extends RSE slot 16 with its SHA-256 (`FTPM_AK`), so the token binds the AK without credential activation       |
+| 0039      | this PoC, EK stability          | rdv3: the fTPM endorsement seed is HKDF-SHA256 of the RSE HUK (`rse_huk_derive()`, label `TF-A RD-V3 EL3 fTPM EPS v1`), so the EK and the AK are the same on every boot                         |
 
 Each fork patch names its RD-INFRA-2025.07.03 commit in its message. The
 SFCP revert is needed because the RD-INFRA RSE speaks only the RSE comms
@@ -223,7 +229,9 @@ TF-A carveout, upstream TF-A option names for the tf-a-tests build,
 `DRTM_PRINT_EVENT_LOG=1` when DRTM is enabled (`PLAT_DRTM_PRINT_EVENT_LOG=0`
 to disable). The container-scripts patches clone
 dtc over HTTPS (`git://git.kernel.org` is often blocked) and install
-`pyelftools`, which upstream TF-RMM needs to build its EL0 apps.
+`pyelftools`, which upstream TF-RMM needs to build its EL0 apps. The tf-m
+patch lets the AP use the RSE crypto service's key derivation from the HUK,
+which TF-A 0039 needs (RD-V3 RSE only).
 
 The patch series are `git format-patch` output on top of the revisions the
 RD-V3 DRTM manifest pins. In a repo checkout that also has `drtm-poc` and
@@ -382,6 +390,32 @@ The verifier then:
    that its `FTPM_EK` component is the EK of `ek.pub` and the reference
    values of its software components.
 
+### Firmware AK (TF-A 0038)
+
+The credential activation needs a round trip with the verifier between the
+keys and the quote, which a background-check verifier (Veraison, OSFV's FIRME
+attestation tests) has no room for, and an AK the guest creates is new on
+every boot (it is not a primary key). BL31 therefore also creates the AK at
+boot, after the EK certificate:
+
+* `TPM2_CreatePrimary` in the endorsement hierarchy: ECC NIST P-384,
+  SHA-384 name, ECDSA-SHA384, fixedTPM, fixedParent, sensitiveDataOrigin,
+  userWithAuth, restricted and sign, empty auth and policy;
+* `TPM2_EvictControl` (owner auth, still empty then) to the persistent handle
+  `0x81010100` (`FTPM_AK_HANDLE`) of the owner range: platform auth may only
+  make platform hierarchy objects persistent. The OS can evict the AK, but
+  cannot put another key there that slot 16 vouches for;
+* RSE slot 16 extended with SHA-256(AK `TPMT_PUBLIC`) and locked, reported
+  as the `FTPM_AK` software component (secure UART:
+  `fTPM: FTPM_AK measured into RSE slot 16`).
+
+The guest quotes with that AK (`firme-tpm-evidence.sh fw-keys` or
+`evidence`), and the verifier checks that the token's `FTPM_AK` component
+measures the AK of `ak.pub`, a restricted signing key, which the TPM only
+lets sign TPM-generated structures such as the quote. The token alone then
+binds the quote to the platform, and the IAK is the only trust anchor. The
+RSE runtime has to let the AP extend slot 16, as it does slot 15.
+
 The quote is the same evidence a discrete TPM would give. The PAT adds that
 the fTPM and the DRTM service run in the BL31 the RSE measured, which is
 what makes the EL3 fTPM trustworthy. The PAT is fresh because the quote it
@@ -392,11 +426,41 @@ that both come from the same platform: a quote of one machine could be
 passed to `PAT_GET` on another. The `FTPM_EK` component closes that: BL31
 creates the EK at boot, extends RSE measurement slot 15 with
 SHA-256(EK `TPMT_PUBLIC`) and locks it (secure UART:
-`fTPM: EK measured into RSE slot 15 (FTPM_EK)`). The token reports the slot
+`fTPM: FTPM_EK measured into RSE slot 15`). The token reports the slot
 as SHA-256(32 zero bytes || that digest), the RSE extend of an empty slot.
 With the IAK signature verified, the EK is bound to the platform by the RSE,
 the AK to the EK by the credential activation, and the quote to the AK: the
 EK certificate and its CA are no longer needed for that link.
+
+### Endorsement seed (TF-A 0039, TF-M 0001)
+
+The fTPM state is in RAM, so the TPM is manufactured on every cold boot. With
+a random Endorsement Primary Seed (EPS) the EK, and the AK, a primary of the
+endorsement hierarchy, would change on every boot, which a TPM's EK should
+not (on the FVP the random source, RNDR, happens to repeat on every run).
+ms-tpm-20-ref takes the EPS from `_plat__GetEPS()` when built with
+`USE_PLATFORM_EPS`, which the fTPM is; the platform gives the seed with
+`ftpm_set_eps()` before `ftpm_init()`, and without one the seed is random.
+
+On RD-V3, BL31 brings the AP-RSE comms up before the fTPM and derives the 64
+byte EPS from the RSE hardware unique key (HUK) with the RSE crypto service:
+HKDF-SHA256 of the HUK with the info `TF-A RD-V3 EL3 fTPM EPS v1`
+(`rse_huk_derive()`, `lib/psa/rse_key_derivation.c`). The RSE derives a
+subkey of the HUK for the caller's client ID before any derivation, so the
+seed is unique to the device and to the AP, the same on every boot, and
+never the key an RSE partition derives. The RD-INFRA RSE only lets the AP
+export public keys from the crypto service: TF-M patch 0001 also allows the
+key derivation functions, with the HUK as the only input key. The secure
+UART then shows `fTPM: endorsement seed from the platform (same EK on every
+boot)`; with an RSE without the patch, the derivation fails (`fTPM: cannot
+derive the endorsement seed from the RSE HUK`) and the fTPM falls back to
+`fTPM: random endorsement seed`.
+
+The EK and the AK then change only with the HUK (another device, or another
+FVP OTP), the label, or the key templates. The storage and platform seeds
+stay random, so the SRK still changes on every boot. A new RSE runtime
+changes the RSE measurements in the platform token, not the HUK, so the IAK
+stays.
 
 This follows the NVIDIA model of a platform token plus a tenant token (launch
 measurements, signed by a key whose hash is in the platform token), with a
@@ -431,8 +495,9 @@ The secure UART then shows
 `fTPM: EK certificate (ECC P-384) in NV index 0x1c00016, <n> bytes`.
 A failure is logged and leaves the fTPM without a certificate.
 
-The EK seed is new on every cold boot (the fTPM NV is in RAM), so the EK
-and its certificate change too: the trust is in the CA, not in a known EK.
+The EK is the same on every boot (its seed comes from the RSE HUK, see
+[Endorsement seed](#endorsement-seed-tf-a-0039-tf-m-0001)); the certificate is
+signed again on every boot. The trust is in the CA, not in a known EK.
 The CA private key is in the BL31 image, so anyone with the image can issue
 EK certificates. The EK binding does not depend on it: the `FTPM_EK`
 component of the platform token, signed with the RSE IAK, names the EK of
@@ -452,9 +517,9 @@ scripts/add-guest-tools.sh <debian.raw>                # tpm2-tools + deps, scri
 SCRIPTS_ONLY=1 scripts/add-guest-tools.sh <debian.raw> # scripts only
 ```
 
-apt resolves `tpm2-tools` and `libtss2-tcti-device0t64` for arm64 against the
-dpkg status of the image in a `debian:trixie` container, so only the missing
-packages go to `/root/drtm-poc/debs`. In the guest:
+apt resolves `tpm2-tools`, `libtss2-tcti-device0t64` and `xxd` (for the OSFV
+tests) for arm64 against the dpkg status of the image in a `debian:trixie`
+container, so only the missing packages go to `/root/drtm-poc/debs`. In the guest:
 `dpkg -i /root/drtm-poc/debs/*.deb`.
 
 Files go to the guest by pasting the output of
@@ -465,7 +530,8 @@ takes the last such block from the UART log the model scripts save
 (`model-scripts/rdinfra/platforms/rdv3/rdv3/refinfra-*-uart-0-nsec_*.txt`).
 
 Guest (`/root/drtm-poc/firme-tpm-evidence.sh`), after the DRTM launch
-(`DRTM: launch completed` in the kernel log):
+(`DRTM: launch completed` in the kernel log), with the credential activation
+(any firmware):
 
 ```sh
 cd /root/drtm-poc
@@ -476,6 +542,13 @@ cd /root/drtm-poc
 ./firme-tpm-evidence.sh quote ev nonce.bin          # quote of sha384:17,18
                                                     # + ev/drtm-event-log.bin
 ./firme-tpm-evidence.sh pat ev                      # PAT_GET -> ev/pat.cbor
+./firme-tpm-evidence.sh export ev                   # -> host
+```
+
+or with the firmware AK (TF-A 0038), in one step for one nonce:
+
+```sh
+./firme-tpm-evidence.sh evidence ev nonce.bin       # fw-keys + quote + pat
 ./firme-tpm-evidence.sh export ev                   # -> host
 ```
 
@@ -502,6 +575,9 @@ verify-drtm-evidence.py verify ev nonce.bin --ca keys/ek-ca.crt \
         --secret secret.bin \
         --iak cpak.pem [--ref-component SECURE_RT_EL3=<hex>]
 ```
+
+With the firmware AK (`ev/ak.handle`), leave out `--secret`: verify checks
+the token's `FTPM_AK` component instead, and fails when the token has none.
 
 IAK: the RSE signs the token (ES384) with its CPAK, derived at boot from the
 GUK and the boot state, so there is no key file in the firmware. Derive the
@@ -536,7 +612,13 @@ Open points:
   and the PAT bound to the quote, signed by the CPAK from
   `verify-drtm-evidence.py cpak`. TFTF tests the Non-secure `PAT_GET`:
   `PLAT_TFTF_TESTS=firme-service ./build-scripts/build-test-tf-a-tests.sh -p rdv3 all`;
-* the `FTPM_EK` binding (TF-A 0036, 0037) is not tested on the FVP yet;
+* the `FTPM_EK` and `FTPM_AK` bindings (TF-A 0036-0038) are not tested on
+  the FVP yet;
+* OSFV's `firme-attestation` tests (`arm-rdv3-fvp-drtm` platform config) use
+  the firmware AK with the `firme-rdv3` Veraison scheme, references from the
+  first boot (trust on first use); the `DLME_EP` event data holds an
+  address, so if it differs from boot to boot, the quoted PCR 18 does too and
+  the PCR digest reference of one boot does not hold for the next;
 * reference values: verify checks the evidence for consistency; the
   expected DRTM event digests and PAT software components of a known-good
   build (`--ref-pcr`, `--ref-component`) are not generated yet;
@@ -684,6 +766,9 @@ one go, without root (the image is edited with `debugfs -w`):
    password (`ROOT_PASSWORD`, default `debian`) and, if they are missing, the
    keymap (`KEYMAP`, default `us`) and the timezone (`TIMEZONE`, default
    `Etc/UTC`), so nothing is asked. `ROOT_PASSWORD=` leaves the account locked.
+   It also sets the GRUB menu timeout to `GRUB_TIMEOUT` (default 0; the FVP
+   counts the image's 5 s far slower than real time), in `grub.cfg` and in
+   `/etc/default/grub` and its drop-ins; `GRUB_TIMEOUT=` leaves it.
    `configure-image.sh <image.raw>` also works on its own, on any Debian cloud
    raw image.
 

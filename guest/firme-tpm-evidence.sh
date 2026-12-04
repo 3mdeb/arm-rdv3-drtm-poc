@@ -9,13 +9,21 @@
 #       attestation key (AK) under it. Writes ek.pub, ek.crt, ak.pub,
 #       ak.name and the contexts ek.ctx, ak.ctx.
 #
+#   firme-tpm-evidence.sh fw-keys <dir>
+#       Create the EK and read its certificate as keys does, and take the AK
+#       BL31 created at boot, persistent at 0x81010100 (TF-A 0038), whose
+#       public area the platform token measures (FTPM_AK): no credential
+#       activation needed. Writes ek.pub, ek.crt, ak.pub, ak.name and
+#       ak.handle.
+#
 #   firme-tpm-evidence.sh activate <dir> <credential>
 #       Activate the credential the verifier made for the EK and the AK name
 #       (proves the AK is in the same TPM as the certified EK). Writes the
 #       recovered secret to <dir>/secret.bin.
 #
 #   firme-tpm-evidence.sh quote <dir> <nonce file> [pcr list]
-#       Quote the DRTM PCRs (default sha384:17,18) with the verifier nonce.
+#       Quote the DRTM PCRs (default sha384:17,18) with the verifier nonce,
+#       with the AK of keys (ak.ctx) or of fw-keys (ak.handle).
 #       Writes quote.msg (TPMS_ATTEST), quote.sig (TPMT_SIGNATURE),
 #       pcrs.bin (the quoted PCR values, in PCR index order) and
 #       pat-challenge.bin = SHA-384(quote.msg || quote.sig), the challenge
@@ -26,6 +34,10 @@
 #       Get the platform attestation token for pat-challenge.bin through
 #       configfs-tsm (kernel arm-firme driver, CONFIG_ARM_FIRME_ATTEST).
 #       Writes pat.cbor.
+#
+#   firme-tpm-evidence.sh evidence <dir> <nonce file>
+#       fw-keys, quote and pat in one go: the evidence of one nonce with the
+#       firmware AK, for a background-check verifier (OSFV, Veraison).
 #
 #   firme-tpm-evidence.sh export <dir>
 #       Print the files of <dir> as a base64 tar between
@@ -40,6 +52,8 @@ set -euo pipefail
 export TPM2TOOLS_TCTI=${TPM2TOOLS_TCTI:-device:/dev/tpmrm0}
 
 EK_CERT_NV_INDEX=0x01C00016
+# The AK BL31 makes persistent (TF-A FTPM_AK_HANDLE)
+FW_AK_HANDLE=0x81010100
 DRTM_EVENT_LOG=/sys/kernel/security/drtm/binary_event_log
 TSM_REPORT=/sys/kernel/config/tsm/report
 # TCG EK Credential Profile 2.5, SHA-384 policies of the high range EKs
@@ -55,7 +69,7 @@ unhex() {
 }
 
 usage() {
-	sed -n '4,36p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '4,47p' "$0" | sed 's/^# \{0,1\}//'
 	exit 1
 }
 
@@ -68,6 +82,19 @@ cmd_keys() {
 	tpm2_createak -C "$d/ek.ctx" -c "$d/ak.ctx" -G ecc384 -g sha384 \
 		-s ecdsa -u "$d/ak.pub" -n "$d/ak.name"
 	echo "EK, EK certificate and AK in $d"
+}
+
+cmd_fw_keys() {
+	local d=$1
+
+	mkdir -p "$d"
+	rm -f "$d/ak.ctx"
+	tpm2_createek -G ecc384 -c "$d/ek.ctx" -u "$d/ek.pub" >/dev/null
+	tpm2_nvread "$EK_CERT_NV_INDEX" -C o -o "$d/ek.crt"
+	tpm2_readpublic -c "$FW_AK_HANDLE" -o "$d/ak.pub" -n "$d/ak.name" \
+		>/dev/null
+	echo "$FW_AK_HANDLE" > "$d/ak.handle"
+	echo "EK, EK certificate and the firmware AK ($FW_AK_HANDLE) in $d"
 }
 
 cmd_activate() {
@@ -92,9 +119,17 @@ cmd_activate() {
 }
 
 cmd_quote() {
-	local d=$1 nonce=$2 pcrs=${3:-sha384:17,18}
+	local d=$1 nonce=$2 pcrs=${3:-sha384:17,18} ak
 
-	tpm2_quote -c "$d/ak.ctx" -l "$pcrs" -g sha384 \
+	if [ -f "$d/ak.ctx" ]; then
+		ak=$d/ak.ctx
+	elif [ -f "$d/ak.handle" ]; then
+		ak=$(cat "$d/ak.handle")
+	else
+		echo "no AK in $d, run keys or fw-keys first" >&2
+		exit 1
+	fi
+	tpm2_quote -c "$ak" -l "$pcrs" -g sha384 \
 		-q "$(hexdump_ "$nonce")" \
 		-m "$d/quote.msg" -s "$d/quote.sig"
 	tpm2_pcrread "$pcrs" -o "$d/pcrs.bin" >/dev/null
@@ -147,7 +182,7 @@ cmd_export() {
 	# Only the evidence, not the TPM object contexts or the temporary files
 	echo "-----BEGIN DRTM-POC EVIDENCE-----"
 	tar -C "$d" -czf - --ignore-failed-read \
-		$(cd "$d" && ls ek.pub ek.crt ak.pub ak.name secret.bin quote.msg \
+		$(cd "$d" && ls ek.pub ek.crt ak.pub ak.name ak.handle secret.bin quote.msg \
 			quote.sig pcrs.bin pcr-selection.txt pat-challenge.bin \
 			pat.cbor drtm-event-log.bin 2>/dev/null) | base64 -w 76
 	echo "-----END DRTM-POC EVIDENCE-----"
@@ -156,6 +191,9 @@ cmd_export() {
 [ $# -ge 2 ] || usage
 case $1 in
 keys)		cmd_keys "$2" ;;
+fw-keys)	cmd_fw_keys "$2" ;;
+evidence)	[ $# -eq 3 ] || usage
+		cmd_fw_keys "$2"; cmd_quote "$2" "$3"; cmd_pat "$2" ;;
 activate)	[ $# -eq 3 ] || usage; cmd_activate "$2" "$3" ;;
 quote)		[ $# -ge 3 ] || usage; cmd_quote "$2" "$3" "${4:-}" ;;
 pat)		cmd_pat "$2" ;;
