@@ -42,9 +42,10 @@ sudo apt-get install xterm repo
 The `pinned-rdv3-drtm.xml` manifest in `infra-refdesign-manifests` is Arm's
 `pinned-rdv3.xml` (RD-INFRA-2025.07.03) with upstream TF-A (`integration`),
 TF-RMM (`main`) and tf-a-tests (`master`) from git.trustedfirmware.org in
-place of the RD-INFRA forks, plus this repository (`drtm-poc`) and
-`ms-tpm-20-ref` (with its wolfSSL submodule). TF-M (RSE) stays at
-RD-INFRA-2025.07.03:
+place of the RD-INFRA forks, plus this repository (`drtm-poc`),
+`ms-tpm-20-ref` (with its wolfSSL submodule), and for the attestation tests
+OSFV (`open-source-firmware-validation`) and `veraison-schemes`. TF-M (RSE)
+stays at RD-INFRA-2025.07.03.
 
 ```sh
 mkdir rd-infra && cd rd-infra
@@ -139,6 +140,76 @@ Expected results:
 * kernel log: `DRTM: launch completed`;
 * `/sys/class/tpm/tpm0/pcr-sha384/17` and `18` hold the DRTM measurements, and
   the SHA-256 bank of PCR 17/18 stays at zero.
+
+### 7. Run the FIRME attestation tests (OSFV)
+
+The manifest checks out OSFV (`open-source-firmware-validation`, branch
+`firme-attestation`) and the Veraison schemes (`veraison-schemes`). The
+`firme-attestation` suite runs the FVP as the device under test and a local
+Veraison deployment with the `firme-rdv3` scheme as the verifier, on the same
+host (docker needed). It provisions the references from the first boot it
+sees (trust on first use) and checks the platform token, the TPM quote of the
+DRTM PCRs that the token binds, the DRTM event log and a restart of the model.
+[`firme-attestation/README.md`](../open-source-firmware-validation/firme-attestation/README.md)
+in OSFV describes the verifier's contract, the tests (FAT001-FAT003) and the
+variables.
+
+1. Build an image that boots the DRTM kernel by default and has tpm2-tools,
+   with the model stopped:
+
+   ```sh
+   INSTALL=default drtm-poc/scripts/build-drtm-debian-image.sh drtm-image
+   drtm-poc/scripts/add-guest-tools.sh drtm-image/debian-13-nocloud-arm64-20260914-2601.raw
+   ```
+
+2. Set up OSFV (Python virtualenv); the next steps run in its directory:
+
+   ```sh
+   cd open-source-firmware-validation
+   python3 -m virtualenv venv && source venv/bin/activate
+   pip install -r requirements.txt
+   ```
+
+3. Derive the platform's initial attestation key (IAK, the RSE CPAK), the
+   verifier's trust anchor, from the TF-M build:
+
+   ```sh
+   ../drtm-poc/scripts/verify-drtm-evidence.py cpak \
+       ../tf-m/cmake_build/rdv3/0/bin/bl1_2_padded_hash.bin iak.pem
+   ```
+
+4. Deploy Veraison with the schemes and check it:
+
+   ```sh
+   scripts/veraison.sh deploy \
+       -s firme=$PWD/../veraison-schemes/firme \
+       -s firme-rdv3=$PWD/../veraison-schemes/firme-rdv3
+   eval "$(scripts/veraison.sh env)"
+   scripts/veraison.sh check \
+       'application/cmw+cbor; cmwc_t="tag:3mdeb.com,2026:firme-rdv3#1.0.0"'
+   ```
+
+5. Start the model (headless, console on telnet port 5500) and run the suite
+   in the same shell, which has the verifier's environment (`VERAISON_CA`):
+
+   ```sh
+   export MODEL=/path/to/FVP_RD_V3/models/Linux64_GCC-9.3/FVP_RD_V3
+   export RDV3_MODEL_SCRIPTS=$PWD/../model-scripts/rdinfra
+   export RDV3_DISK_IMAGE=$PWD/../drtm-image/debian-13-nocloud-arm64-20260914-2601.raw
+   scripts/rdv3-fvp.sh start
+   FIRME_ATTESTATION_IAK=$PWD/iak.pem CONFIG=arm-rdv3-fvp-drtm \
+       RTE_IP=127.0.0.1 SNIPEIT_NO=1 scripts/run.sh firme-attestation
+   ```
+
+   The suite waits for the boot (up to an hour on the FVP) and for the DRTM
+   launch, and FAT003.001 restarts the model with the same environment. All
+   nine tests pass; the logs are in `logs/arm-rdv3-fvp-drtm/`.
+   `scripts/rdv3-fvp.sh stop` stops the model.
+
+   The model's telnet port takes one connection: start the model again for
+   every run, or pass `-v RDV3_FVP_RESTART:True` to `scripts/run.sh` to have
+   the suite start it, and follow the console with `tail -f` on the UART log
+   that `start` prints instead of connecting with telnet.
 
 ## EL3 fTPM (TF-A BL31, CRB with Arm SMC start method)
 
@@ -610,11 +681,11 @@ Open points:
   and the PAT bound to the quote, signed by the CPAK from
   `verify-drtm-evidence.py cpak`. TFTF tests the Non-secure `PAT_GET`:
   `PLAT_TFTF_TESTS=firme-service ./build-scripts/build-test-tf-a-tests.sh -p rdv3 all`;
-* OSFV's `firme-attestation` tests (`arm-rdv3-fvp-drtm` platform config) use
-  the firmware AK with the `firme-rdv3` Veraison scheme (`veraison-schemes`,
-  `ssh://git@git.3mdeb.com:2222/3mdeb/veraison-schemes.git`, pinned in
-  `pinned-rdv3-drtm.xml`), references from the first boot (trust on first
-  use), and check the `FTPM_EK` and `FTPM_AK` bindings (TF-A 0035)
+* OSFV's `firme-attestation` tests (`arm-rdv3-fvp-drtm` platform config, see
+  [7. Run the FIRME attestation tests
+  (OSFV)](#7-run-the-firme-attestation-tests-osfv)) use the firmware AK with
+  the `firme-rdv3` Veraison scheme (`veraison-schemes`), references from the
+  first boot (trust on first use), and check the `FTPM_EK` and `FTPM_AK` bindings (TF-A 0035)
   across a restart of the model; the `DLME_EP` event data holds an
   address, so if it differs from boot to boot, the quoted PCR 18 does too and
   the PCR digest reference of one boot does not hold for the next;
