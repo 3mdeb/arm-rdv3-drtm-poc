@@ -1,0 +1,35 @@
+From 5d253b2974f50a822e8311a6cb436f3fe1bf1ec3 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 2 Dec 2026 12:21:06 +0100
+Subject: [PATCH 4/5] rdv3: sign the fTPM EK certificate with the drtm-poc test
+ CA
+
+With the EL3 fTPM, build the EK certificate provisioning with the
+drtm-poc test CA, drtm-poc/keys/ek-ca.{key,crt}. PLAT_FTPM_EK_CA_DIR
+takes another CA directory, empty to disable the EK certificate.
+---
+ configs/rdv3/rdv3 | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/configs/rdv3/rdv3 b/configs/rdv3/rdv3
+index a7679c8..59e9c4e 100755
+--- a/configs/rdv3/rdv3
++++ b/configs/rdv3/rdv3
+@@ -102,6 +102,14 @@ TF_A_BUILD_FLAGS="$TF_A_BUILD_FLAGS ENABLE_BRBE_FOR_NS=2"
+ EL3_FTPM_ENABLED=${PLAT_ENABLE_EL3_FTPM:-0}
+ if [ "$EL3_FTPM_ENABLED" == "1" ]; then
+ 	TF_A_BUILD_FLAGS="$TF_A_BUILD_FLAGS NRD_EL3_FTPM=1 FTPM_MS_TPM_20_REF_DIR=$TOP_DIR/ms-tpm-20-ref"
++	# EK certificate: BL31 creates the ECC P-384 EK on every cold boot and
++	# stores an EK certificate signed by this CA in NV (the CA key is built
++	# into BL31, so it must be a test CA). PLAT_FTPM_EK_CA_DIR= (empty)
++	# disables it.
++	FTPM_EK_CA_DIR=${PLAT_FTPM_EK_CA_DIR-$TOP_DIR/drtm-poc/keys}
++	if [ -n "$FTPM_EK_CA_DIR" ]; then
++		TF_A_BUILD_FLAGS="$TF_A_BUILD_FLAGS FTPM_EK_CA_KEY=$FTPM_EK_CA_DIR/ek-ca.key FTPM_EK_CA_CERT=$FTPM_EK_CA_DIR/ek-ca.crt"
++	fi
+ fi
+ 
+ # DRTM service in BL31 (TF-A experimental feature). Enable with PLAT_ENABLE_DRTM=1;
+-- 
+2.55.0
+

@@ -11,7 +11,7 @@
 #
 #   firme-tpm-evidence.sh fw-keys <dir>
 #       Create the EK and read its certificate as keys does, and take the AK
-#       BL31 created at boot, persistent at 0x81010100 (TF-A 0038), whose
+#       BL31 created at boot, persistent at 0x81010100 (TF-A 0035), whose
 #       public area the platform token measures (FTPM_AK): no credential
 #       activation needed. Writes ek.pub, ek.crt, ak.pub, ak.name and
 #       ak.handle.

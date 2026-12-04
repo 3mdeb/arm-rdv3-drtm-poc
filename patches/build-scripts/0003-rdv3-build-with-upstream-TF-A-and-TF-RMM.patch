@@ -1,13 +1,13 @@
-From 42a724bb7f37c1bd5ac8bf46406bf261ff720d7a Mon Sep 17 00:00:00 2001
-From: =?UTF-8?q?Micha=C5=82=20Iwanicki?= <michal.iwanicki@3mdeb.com>
-Date: Fri, 23 Oct 2026 14:19:32 +0200
-Subject: [PATCH 3/5] rdv3: build with upstream TF-A
+From 33637bac2e91d19868f166be22424eefead741ed Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 2 Dec 2026 12:21:06 +0100
+Subject: [PATCH 3/5] rdv3: build with upstream TF-A and TF-RMM
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
 
-The DRTM PoC builds upstream TF-A in place of the RD-INFRA fork. Adapt
-the scripts to what upstream changed:
+The DRTM PoC builds upstream TF-A and TF-RMM in place of the RD-INFRA
+forks. Adapt the scripts to what upstream changed:
 
 - The images are in build/<plat>/<mode>. The RD-INFRA fork adds the
   platform variant to that path in rdv3's platform.mk, so the clean step
@@ -17,18 +17,51 @@ the scripts to what upstream changed:
   clean step removes that directory and passes it to the fiptool clean.
 - TF-A's mbedTLS configuration requires mbedTLS 3.6.6 or later, and the
   manifest pins 3.6.2. Use the contrib/mbed-tls submodule of TF-A.
-- ENABLE_RME is split into ENABLE_FEAT_RME and ENABLE_RMM.
-  RMM_V1_COMPAT=1 keeps the RMM-EL3 interface at the 0.x version the
-  RD-INFRA TF-RMM expects.
+- ENABLE_RME is split into ENABLE_FEAT_RME and ENABLE_RMM. With
+  ENABLE_RMM=1, TF-A provides the FIRME services, including the
+  attestation service (FIRME_ATTEST_PAT_GET), and upstream TF-RMM
+  implements the RMM-EL3 interface of upstream TF-A.
+- The TF-A flags of the tf-a-tests build take the upstream option names.
+  PLAT_TFTF_TESTS selects a TFTF test suite, e.g.
+  PLAT_TFTF_TESTS=firme-service.
 
+Build the RMM with RMM_EL3_COMPAT_RESERVE_MEM=OFF, as on FVP, so that
+all of its dynamic memory comes from the TF-A carveout through the
+RMM_RESERVE_MEMORY SMC. The pool in the RMM image is sized for a 4MB
+granule array, while upstream TF-RMM needs 16MB for the 8GB of RD-V3
+DRAM. build-rmm.sh takes the option from the new RMM_CMAKE_FLAGS.
+
+Co-developed-by: Michał Iwanicki <michal.iwanicki@3mdeb.com>
 Signed-off-by: Michał Iwanicki <michal.iwanicki@3mdeb.com>
 ---
+ build-rmm.sh               |  3 ++-
  build-target-bins.sh       |  8 ++++----
  build-tf-a.sh              | 20 +++++++++-----------
  configs/common/common.base |  7 ++++++-
- configs/rdv3/rdv3          |  4 +++-
- 4 files changed, 22 insertions(+), 17 deletions(-)
+ configs/rdv3/rdv3          | 15 +++++++++++++--
+ 5 files changed, 34 insertions(+), 19 deletions(-)
 
+diff --git a/build-rmm.sh b/build-rmm.sh
+index 39e0010..d06f223 100755
+--- a/build-rmm.sh
++++ b/build-rmm.sh
+@@ -41,6 +41,7 @@
+ # RMM_CONFIG - Config file in RMM repo to be used for building
+ # RMM_BUILD_TYPE - Build mode {release or debug}
+ # RMM_LOG_LEVEL - Log level
++# RMM_CMAKE_FLAGS - Additional CMake options, e.g. -DRMM_EL3_COMPAT_RESERVE_MEM=OFF
+ 
+ do_build ()
+ {
+@@ -61,7 +62,7 @@ do_build ()
+ 		# Update submodules to resolve dependencies
+ 		git submodule update --init
+ 		cmake -DRMM_CONFIG=${RMM_CONFIG} -DCMAKE_BUILD_TYPE=${RMM_BUILD_TYPE} \
+-		-DLOG_LEVEL=${RMM_LOG_LEVEL} -S . -B ${rmm_build_dir}
++		-DLOG_LEVEL=${RMM_LOG_LEVEL} ${RMM_CMAKE_FLAGS} -S . -B ${rmm_build_dir}
+ 		{ set +x;  } 2> /dev/null
+ 
+ 		echo
 diff --git a/build-target-bins.sh b/build-target-bins.sh
 index 322e5ef..984394f 100755
 --- a/build-target-bins.sh
@@ -149,20 +182,45 @@ index 87a4698..951ae2e 100644
  TF_A_ARCH=aarch64
  
 diff --git a/configs/rdv3/rdv3 b/configs/rdv3/rdv3
-index f1a92f7..5849ca2 100755
+index f1a92f7..a7679c8 100755
 --- a/configs/rdv3/rdv3
 +++ b/configs/rdv3/rdv3
-@@ -108,7 +108,9 @@ if [ "${PLAT_ENABLE_DRTM:-0}" == "1" ]; then
+@@ -59,6 +59,10 @@ RMM_BUILD_ENABLED=1
+ RMM_CONFIG=rdv3_defcfg
+ RMM_BUILD_TYPE=Debug
+ RMM_LOG_LEVEL=40
++# Take all of the RMM dynamic memory (granule tracking arrays included) from
++# the TF-A carveout through the RMM_RESERVE_MEMORY SMC, as on FVP. The pool
++# in the RMM image is too small for the 8GB of DRAM with upstream TF-RMM.
++RMM_CMAKE_FLAGS="-DRMM_EL3_COMPAT_RESERVE_MEM=OFF"
+ if [ "${RMM_BUILD_ENABLED}" == "1" ]; then
+ 	BUILD_SCRIPTS="${BUILD_SCRIPTS} build-rmm.sh"
+ fi
+@@ -108,7 +112,10 @@ if [ "${PLAT_ENABLE_DRTM:-0}" == "1" ]; then
  fi
  
  if [ "${RMM_BUILD_ENABLED}" == "1" ]; then
 -	TF_A_BUILD_FLAGS="${TF_A_BUILD_FLAGS} ENABLE_RME=1 RMM=$TOP_DIR/rmm COT=cca PLAT_MHU_VERSION=3 MEASURED_BOOT=1"
-+	# ENABLE_RMM=1 forces FIRME_SUPPORT=1 in upstream TF-A. RMM_V1_COMPAT=1
-+	# keeps the RMM-EL3 interface at 0.x, which the RD-INFRA TF-RMM expects.
-+	TF_A_BUILD_FLAGS="${TF_A_BUILD_FLAGS} ENABLE_FEAT_RME=1 ENABLE_RMM=1 RMM_V1_COMPAT=1 RMM=$TOP_DIR/rmm COT=cca PLAT_MHU_VERSION=3 MEASURED_BOOT=1"
++	# ENABLE_RMM=1 forces FIRME_SUPPORT=1 in upstream TF-A, which provides the
++	# FIRME services (granule management, attestation) to the upstream TF-RMM
++	# and the normal world.
++	TF_A_BUILD_FLAGS="${TF_A_BUILD_FLAGS} ENABLE_FEAT_RME=1 ENABLE_RMM=1 RMM=$TOP_DIR/rmm COT=cca PLAT_MHU_VERSION=3 MEASURED_BOOT=1"
  	TF_A_TOOLS_BUILD_FLAGS="COT=cca"
  fi
  
+@@ -138,7 +145,11 @@ TFA_TESTS_PLATS="rdv3"
+ TFA_TESTS_REPORTS="uart:raw"
+ TFA_TESTS_PLATFORM_VARIANT=0
+ TFA_TESTS_BUILD_FLAGS="ENABLE_REALM_PAYLOAD_TESTS=1 BRANCH_PROTECTION=0"
+-TFA_TESTS_TF_A_BUILD_FLAGS="ARM_BL31_IN_DRAM=$TF_A_BL31_IN_DRAM RME_GPT_BITLOCK_BLOCK=0 ENABLE_RME=1 RMM=$TOP_DIR/rmm COT=cca ENABLE_MPAM_FOR_LOWER_ELS=$TF_A_ENABLE_MPAM_FOR_LOWER_ELS NRD_PLATFORM_VARIANT=$TFA_TESTS_PLATFORM_VARIANT"
++# TFTF test suite (tftf/tests/tests-<suite>.xml), e.g. PLAT_TFTF_TESTS=firme-service
++if [ -n "${PLAT_TFTF_TESTS}" ]; then
++	TFA_TESTS_BUILD_FLAGS="$TFA_TESTS_BUILD_FLAGS TESTS=${PLAT_TFTF_TESTS}"
++fi
++TFA_TESTS_TF_A_BUILD_FLAGS="RME_GPT_BITLOCK_BLOCK=0 ENABLE_FEAT_RME=1 ENABLE_RMM=1 RMM=$TOP_DIR/rmm COT=cca PLAT_MHU_VERSION=3 MEASURED_BOOT=1 NRD_PLATFORM_VARIANT=$TFA_TESTS_PLATFORM_VARIANT"
+ 
+ # Filesystem options
+ VALID_FILESYSTEMS="busybox buildroot"
 -- 
 2.55.0
 

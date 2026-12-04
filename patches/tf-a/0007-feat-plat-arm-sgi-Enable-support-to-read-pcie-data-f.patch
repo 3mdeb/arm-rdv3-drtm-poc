@@ -1,7 +1,7 @@
 From 39f3bece2ca5159c560bf85b7f65d14896f6c759 Mon Sep 17 00:00:00 2001
 From: Nishant Sharma <nishant.sharma@arm.com>
 Date: Wed, 15 Dec 2021 07:55:59 +0100
-Subject: [PATCH 07/34] feat(plat/arm/sgi): Enable support to read pcie data
+Subject: [PATCH 07/36] feat(plat/arm/sgi): Enable support to read pcie data
  from sds
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

@@ -1,7 +1,7 @@
-From 87427c09c88b3a5556f8fb6aa2ebc484ef60519c Mon Sep 17 00:00:00 2001
+From de7b72fb6f032deb6f3c45408dc75a556e9abf88 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 2 Dec 2026 16:55:32 +0100
-Subject: [PATCH 34/34] feat(drtm): print the Event Log on the console
+Subject: [PATCH 33/36] feat(drtm): print the Event Log on the console
 
 The DRTM Event Log reaches only the DLME, in its DLME data. A verifier
 that replays it against the DRTM PCRs of a TPM quote has no copy when

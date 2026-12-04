@@ -1,7 +1,7 @@
-From 2858d490dd20e182a706b3ce91612757e8c4d309 Mon Sep 17 00:00:00 2001
+From ba99f5e4454876e90409a5b510384c0e279aa5f7 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Iwanicki?= <michal.iwanicki@3mdeb.com>
 Date: Wed, 28 Oct 2026 15:16:01 +0100
-Subject: [PATCH 26/34] feat(drtm): measure the debug and lifecycle state into
+Subject: [PATCH 25/36] feat(drtm): measure the debug and lifecycle state into
  PCR 18
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

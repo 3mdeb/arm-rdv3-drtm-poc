@@ -150,7 +150,7 @@ This is PoC code: the TPM NV state is volatile (re-manufactured on every cold
 boot, so the SRK changes each boot), and entropy falls back to a timer-seeded
 PRNG when FEAT_RNG is not implemented. The EK stays the same across boots: on
 RD-V3 the endorsement seed comes from the RSE hardware unique key, see
-[Endorsement seed](#endorsement-seed-tf-a-0039-tf-m-0001).
+[Endorsement seed](#endorsement-seed-tf-a-0036-tf-m-0001).
 
 ### Memory layout (`NRD_EL3_FTPM=1`)
 
@@ -184,7 +184,7 @@ Upstream also disables `TPM2_CertifyX509` by default (`CC_CertifyX509`).
 ```sh
 ms-tpm-20-ref  ee21db0a941decd3cac67925ea3310873af60ab3 (main, TPM 2.0 v1.83)
   external/wolfssl  9c87f979a7f1d3a6d786b260653d566c1d31a1c4 (submodule)
-tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (39 patches)
+tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (36 patches)
 rmm               upstream 2daea41fca407d18a9e56e8e64482c1912972504 (no patches)
 tf-a-tests        upstream 272b8ce49111b6e7ac730faff726d2d057db4617 + patches/tf-a-tests/ (3 patches)
 edk2-platforms    RD-INFRA-2025.07.03 + patches/edk2-platforms/    (4 patches)
@@ -201,18 +201,16 @@ mode (`RMM_V1_COMPAT`). tf-a-tests is upstream `master` with the three
 RD-INFRA-2024.12.20 commits for RD-V3 (build fixes and the RD-V3 test
 exclusions). The tf-a series has four parts:
 
-| Patches   | Origin                          | Content                                                                                                                                                                                          |
-| --------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 0001–0009 | RD-INFRA fork, cherry-picked    | RD-V3 commits upstream lacks: SMMUv3, BL31 size and stack, graceful reset, CPER buffer range, RSE comms embed protocol with RME, PCIe layout from SDS, GPC on the PCIe SMMUs                     |
-| 0010–0013 | this PoC, for the upstream base | BL31 translation tables on every RD-V3 variant, revert of the switch to SFCP for the AP to RSE calls, blocking MHU wait between the transfers of a reply, RMM platform token fetched in one call |
-| 0014–0028 | this PoC, DRTM                  | SMMU save and restore, DRTM fixes, PCR hooks, EL3 fTPM, SiP SMC, RD-V3 DRTM support, NS DRAM in the DRTM address map, DEN0113 event data, DCE, debug/lifecycle and unused-bank measurements      |
-| 0029–0033 | this PoC, FIRME attestation     | FIRME attestation service enabled on RD-V3 with `ENABLE_RMM=1`, EK certificate provisioning in the EL3 fTPM, RD-V3 carveout for the `RMM_RESERVE_MEMORY` SMC, `CPTR_EL3.TTA` in `SMCCC_ARCH_FEATURE_AVAILABILITY`, the RMM platform token in hunks (upstream TF-RMM boot) |
-| 0034      | this PoC, DRTM evidence         | `DRTM_PRINT_EVENT_LOG`: the DRTM Event Log of each launch printed on the secure UART for the verifier                                                                                          |
-| 0035      | this PoC, FIRME attestation     | rdv3: an OP_CONFLICT retry of `PAT_GET` (RSE request pending) redoes the RSE call with the challenge of the request instead of an empty one                                                    |
-| 0036      | this PoC, EK binding            | fTPM: `ftpm_ek_public_sha256()`, the SHA-256 of the EK `TPMT_PUBLIC` created with the EK certificate                                                                                           |
-| 0037      | this PoC, EK binding            | rdv3: BL31 extends RSE slot 15 with it (`FTPM_EK`, SHA-256) and locks the slot, so every platform token binds the EK                                                                           |
-| 0038      | this PoC, AK binding            | fTPM: BL31 creates a restricted ECDSA P-384 AK, persistent at `0x81010100`, and extends RSE slot 16 with its SHA-256 (`FTPM_AK`), so the token binds the AK without credential activation       |
-| 0039      | this PoC, EK stability          | rdv3: the fTPM endorsement seed is HKDF-SHA256 of the RSE HUK (`rse_huk_derive()`, label `TF-A RD-V3 EL3 fTPM EPS v1`), so the EK and the AK are the same on every boot                         |
+| Patches   | Origin                          | Content                                                                                                                                                                                                                                                                                                           |
+| --------- | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0001–0009 | RD-INFRA fork, cherry-picked    | RD-V3 commits upstream lacks: SMMUv3, BL31 size and stack, graceful reset, CPER buffer range, RSE comms embed protocol with RME, PCIe layout from SDS, GPC on the PCIe SMMUs                                                                                                                                      |
+| 0010–0012 | this PoC, for the upstream base | BL31 translation tables on every RD-V3 variant, revert of the switch to SFCP for the AP to RSE calls, blocking MHU wait between the transfers of a reply                                                                                                                                                          |
+| 0013–0027 | this PoC, DRTM                  | SMMU save and restore, DRTM fixes, PCR hooks, EL3 fTPM, SiP SMC, RD-V3 DRTM support, NS DRAM in the DRTM address map, DEN0113 event data, DCE, debug/lifecycle and unused-bank measurements                                                                                                                       |
+| 0028–0032 | this PoC, FIRME attestation     | FIRME attestation service enabled on RD-V3 with `ENABLE_RMM=1`, EK certificate provisioning in the EL3 fTPM, RD-V3 carveout for the `RMM_RESERVE_MEMORY` SMC, `CPTR_EL3.TTA` in `SMCCC_ARCH_FEATURE_AVAILABILITY`, the RMM platform token fetched whole from the RSE and returned in hunks (upstream TF-RMM boot) |
+| 0033      | this PoC, DRTM evidence         | `DRTM_PRINT_EVENT_LOG`: the DRTM Event Log of each launch printed on the secure UART for the verifier                                                                                                                                                                                                             |
+| 0034      | this PoC, FIRME attestation     | rdv3: an OP_CONFLICT retry of `PAT_GET` (RSE request pending) redoes the RSE call with the challenge of the request instead of an empty one                                                                                                                                                                       |
+| 0035      | this PoC, EK and AK binding     | fTPM: `ftpm_ek_public_sha256()`, and a restricted ECDSA P-384 AK, persistent at `0x81010100`, with `ftpm_ak_public_sha256()`; rdv3: BL31 extends RSE slots 15 (`FTPM_EK`) and 16 (`FTPM_AK`) with their SHA-256 and locks them, so every platform token binds the EK and the AK without credential activation     |
+| 0036      | this PoC, EK stability          | rdv3: the fTPM endorsement seed is HKDF-SHA256 of the RSE HUK (`rse_huk_derive()`, label `TF-A RD-V3 EL3 fTPM EPS v1`), so the EK and the AK are the same on every boot                                                                                                                                           |
 
 Each fork patch names its RD-INFRA-2025.07.03 commit in its message. The
 SFCP revert is needed because the RD-INFRA RSE speaks only the RSE comms
@@ -220,18 +218,18 @@ protocol. The MHU patch fixes the realm attestation key request of the
 RMM, which failed with `mhu_receive_data err=-6`. With the platform token
 patch, BL31 waits for the whole token, and the RMM prints no error for each
 retry while the RSE signs it. build-scripts patch 0003 adapts the scripts to
-upstream TF-A (output paths, tool paths, mbedTLS from TF-A's
-`contrib/mbed-tls`), and 0004 to upstream TF-RMM and tf-a-tests (no
-`RMM_V1_COMPAT`, the RMM built with `RMM_EL3_COMPAT_RESERVE_MEM=OFF` so
-that its memory, including the 16MB granule tracking array, comes from the
-TF-A carveout, upstream TF-A option names for the tf-a-tests build,
-`PLAT_TFTF_TESTS`) and adds the EK CA. 0005 builds TF-A with
+upstream TF-A, TF-RMM and tf-a-tests (output paths, tool paths, mbedTLS
+from TF-A's `contrib/mbed-tls`, `ENABLE_FEAT_RME` and `ENABLE_RMM`, the RMM
+built with `RMM_EL3_COMPAT_RESERVE_MEM=OFF` so that its memory, including
+the 16MB granule tracking array, comes from the TF-A carveout, upstream
+TF-A option names for the tf-a-tests build, `PLAT_TFTF_TESTS`), and 0004
+signs the EK certificate with the drtm-poc test CA. 0005 builds TF-A with
 `DRTM_PRINT_EVENT_LOG=1` when DRTM is enabled (`PLAT_DRTM_PRINT_EVENT_LOG=0`
 to disable). The container-scripts patches clone
 dtc over HTTPS (`git://git.kernel.org` is often blocked) and install
 `pyelftools`, which upstream TF-RMM needs to build its EL0 apps. The tf-m
 patch lets the AP use the RSE crypto service's key derivation from the HUK,
-which TF-A 0039 needs (RD-V3 RSE only).
+which TF-A 0036 needs (RD-V3 RSE only).
 
 The patch series are `git format-patch` output on top of the revisions the
 RD-V3 DRTM manifest pins. In a repo checkout that also has `drtm-poc` and
@@ -390,7 +388,7 @@ The verifier then:
    that its `FTPM_EK` component is the EK of `ek.pub` and the reference
    values of its software components.
 
-### Firmware AK (TF-A 0038)
+### Firmware AK (TF-A 0035)
 
 The credential activation needs a round trip with the verifier between the
 keys and the quote, which a background-check verifier (Veraison, OSFV's FIRME
@@ -432,7 +430,7 @@ With the IAK signature verified, the EK is bound to the platform by the RSE,
 the AK to the EK by the credential activation, and the quote to the AK: the
 EK certificate and its CA are no longer needed for that link.
 
-### Endorsement seed (TF-A 0039, TF-M 0001)
+### Endorsement seed (TF-A 0036, TF-M 0001)
 
 The fTPM state is in RAM, so the TPM is manufactured on every cold boot. With
 a random Endorsement Primary Seed (EPS) the EK, and the AK, a primary of the
@@ -496,12 +494,12 @@ The secure UART then shows
 A failure is logged and leaves the fTPM without a certificate.
 
 The EK is the same on every boot (its seed comes from the RSE HUK, see
-[Endorsement seed](#endorsement-seed-tf-a-0039-tf-m-0001)); the certificate is
+[Endorsement seed](#endorsement-seed-tf-a-0036-tf-m-0001)); the certificate is
 signed again on every boot. The trust is in the CA, not in a known EK.
 The CA private key is in the BL31 image, so anyone with the image can issue
 EK certificates. The EK binding does not depend on it: the `FTPM_EK`
 component of the platform token, signed with the RSE IAK, names the EK of
-this platform (TF-A patches 0036 and 0037).
+this platform (TF-A patch 0035).
 
 Create a new test CA with `scripts/gen-ek-ca.sh <dir>` and build with
 `PLAT_FTPM_EK_CA_DIR=<dir>`.
@@ -545,7 +543,7 @@ cd /root/drtm-poc
 ./firme-tpm-evidence.sh export ev                   # -> host
 ```
 
-or with the firmware AK (TF-A 0038), in one step for one nonce:
+or with the firmware AK (TF-A 0035), in one step for one nonce:
 
 ```sh
 ./firme-tpm-evidence.sh evidence ev nonce.bin       # fw-keys + quote + pat
@@ -607,7 +605,7 @@ that one: `verify-drtm-evidence.py event-log "$SEC" drtm-event-log.bin` and
 Open points:
 
 * the guest flow passes on the FVP (EL3 fTPM, Debian 13 guest with
-  tpm2-tools 5.7, kernel patches `0020`-`0022`): EK certificate, credential
+  tpm2-tools 5.7, kernel patches `0020` and `0021`): EK certificate, credential
   activation, quote of sha384:17,18, replay of the kernel's DRTM event log
   and the PAT bound to the quote, signed by the CPAK from
   `verify-drtm-evidence.py cpak`. TFTF tests the Non-secure `PAT_GET`:
@@ -616,7 +614,7 @@ Open points:
   the firmware AK with the `firme-rdv3` Veraison scheme (`veraison-schemes`,
   `ssh://git@git.3mdeb.com:2222/3mdeb/veraison-schemes.git`, pinned in
   `pinned-rdv3-drtm.xml`), references from the first boot (trust on first
-  use), and check the `FTPM_EK` and `FTPM_AK` bindings (TF-A 0036-0038)
+  use), and check the `FTPM_EK` and `FTPM_AK` bindings (TF-A 0035)
   across a restart of the model; the `DLME_EP` event data holds an
   address, so if it differs from boot to boot, the quoted PCR 18 does too and
   the PCR digest reference of one boot does not hold for the next;
@@ -683,10 +681,10 @@ Debian 6.12.107-1 source):
   provider for `FIRME_ATTEST_PAT_GET` (DEN0149, SMC 0xC4000408): the inblob
   is the 32/48/64 byte challenge, the outblob the CBOR Platform Attestation
   Token, read in shared buffer hunks (BUSY/OP_CONFLICT retried). Modelled on
-  the NVIDIA FIRME driver in NV-Kernels (which uses SiP FIDs).
-* `0022`: `arm-firme` allocates the shared buffer below 4 GiB. BL31 maps it
-  flat and the RD-V3 BL31 address space is 64 GiB, while the second DRAM
-  bank is at `0x8080000000` (`PAT_GET` failed with -2, secure UART
+  the NVIDIA FIRME driver in NV-Kernels (which uses SiP FIDs). The shared
+  buffer is allocated below 4 GiB: BL31 maps it flat and the RD-V3 BL31
+  address space is 64 GiB, while the second DRAM bank is at `0x8080000000`
+  (`PAT_GET` failed with -2, secure UART
   `mmap_add_dynamic_region failed rc=-34`).
 
 Build: `ARM64_DRTM=y ARM_FIRME_ATTEST=y` on top of the Debian config, default

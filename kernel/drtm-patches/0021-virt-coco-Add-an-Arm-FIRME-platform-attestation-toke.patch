@@ -13,6 +13,12 @@ The token is read in shared buffer sized hunks. BUSY and OP_CONFLICT
 are retried with a timeout, and the rest of an incomplete token is
 drained on error because EL3 refuses new requests until it is read out.
 
+EL3 maps the shared buffer flat into its own translation regime, which
+need not cover all of DRAM. RD-V3 BL31 has a 64 GiB address space while
+the second DRAM bank is at 0x8080000000, so a buffer there fails with
+INVALID_PARAMETERS. Allocate the buffer from ZONE_DMA32, the first DRAM
+bank on Arm platforms, and fall back to any memory.
+
 Modelled on the NVIDIA FIRME guest driver from NV-Kernels.
 ---
  Documentation/ABI/testing/configfs-tsm  |   5 +
@@ -20,8 +26,8 @@ Modelled on the NVIDIA FIRME guest driver from NV-Kernels.
  drivers/virt/coco/Makefile              |   1 +
  drivers/virt/coco/arm-firme/Kconfig     |  13 +
  drivers/virt/coco/arm-firme/Makefile    |   2 +
- drivers/virt/coco/arm-firme/arm-firme.c | 375 ++++++++++++++++++++++++
- 6 files changed, 398 insertions(+)
+ drivers/virt/coco/arm-firme/arm-firme.c | 388 ++++++++++++++++++++++++
+ 6 files changed, 411 insertions(+)
  create mode 100644 drivers/virt/coco/arm-firme/Kconfig
  create mode 100644 drivers/virt/coco/arm-firme/Makefile
  create mode 100644 drivers/virt/coco/arm-firme/arm-firme.c
@@ -93,10 +99,10 @@ index 0000000..b9f2ebe
 +obj-$(CONFIG_ARM_FIRME_ATTEST) += arm-firme.o
 diff --git a/drivers/virt/coco/arm-firme/arm-firme.c b/drivers/virt/coco/arm-firme/arm-firme.c
 new file mode 100644
-index 0000000..a3f5df1
+index 0000000..b08def3
 --- /dev/null
 +++ b/drivers/virt/coco/arm-firme/arm-firme.c
-@@ -0,0 +1,375 @@
+@@ -0,0 +1,388 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Platform Attestation Token (PAT) through the Arm FIRME attestation service
@@ -380,6 +386,7 @@ index 0000000..a3f5df1
 +{
 +	struct arm_smccc_res res;
 +	u64 base1, attest0, attest1;
++	phys_addr_t buf_pa;
 +	u32 version;
 +	int ret;
 +
@@ -428,16 +435,28 @@ index 0000000..a3f5df1
 +		return -ENODEV;
 +	}
 +
-+	/* Naturally aligned, so FIRME page aligned */
++	/*
++	 * Naturally aligned, so FIRME page aligned. EL3 maps the buffer
++	 * flat, and its translation regime may not reach all of DRAM: on
++	 * RD-V3 BL31 has a 64 GiB address space while the second DRAM bank
++	 * is at 0x8080000000, which fails PAT_GET with INVALID_PARAMETERS.
++	 * Prefer memory below 4 GiB, the first DRAM bank on Arm platforms.
++	 */
 +	firme.buf_order = get_order(firme.buf_size);
-+	firme.buf = (void *)__get_free_pages(GFP_KERNEL | __GFP_ZERO,
++	firme.buf = (void *)__get_free_pages(GFP_KERNEL | GFP_DMA32 |
++					     __GFP_ZERO | __GFP_NOWARN,
 +					     firme.buf_order);
 +	if (!firme.buf)
++		firme.buf = (void *)__get_free_pages(GFP_KERNEL | __GFP_ZERO,
++						     firme.buf_order);
++	if (!firme.buf)
 +		return -ENOMEM;
++	buf_pa = virt_to_phys(firme.buf);
 +
-+	pr_info("attestation service %lu.%lu, PAT_GET with a %zu byte buffer, PAT up to %llu pages\n",
++	pr_info("attestation service %lu.%lu, PAT_GET with a %zu byte buffer at %pa, PAT up to %llu pages\n",
 +		FIELD_GET(FIRME_VERSION_MAJOR, version),
 +		FIELD_GET(FIRME_VERSION_MINOR, version), firme.buf_size,
++		&buf_pa,
 +		FIELD_GET(FIRME_ATTEST_MAX_PAT_PG_CNT, attest1));
 +	return 0;
 +}

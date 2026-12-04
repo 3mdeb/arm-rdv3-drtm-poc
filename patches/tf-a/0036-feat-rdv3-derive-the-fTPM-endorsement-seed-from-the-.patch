@@ -1,7 +1,8 @@
-From a60721315dbb072ccc13202dd5e115b5b7c42069 Mon Sep 17 00:00:00 2001
+From 8de63578a9afa65787d26c188123b0091ad85464 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Fri, 4 Dec 2026 10:40:34 +0100
-Subject: [PATCH] feat(rdv3): derive the fTPM endorsement seed from the RSE HUK
+Subject: [PATCH 36/36] feat(rdv3): derive the fTPM endorsement seed from the
+ RSE HUK
 
 The fTPM keeps its state in RAM and is manufactured on every cold boot
 with a random Endorsement Primary Seed, so its EK, and the firmware AK, a

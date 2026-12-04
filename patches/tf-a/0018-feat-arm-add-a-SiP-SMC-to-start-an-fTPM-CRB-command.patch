@@ -1,7 +1,7 @@
-From f187aadc24736e0c6c192981ad0da2f0beafa33d Mon Sep 17 00:00:00 2001
+From 945a414010a96fcd40fc6f03c6fe24b551ceb38c Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Fri, 2 Oct 2026 12:20:20 +0200
-Subject: [PATCH 19/34] feat(arm): add a SiP SMC to start an fTPM CRB command
+Subject: [PATCH 18/36] feat(arm): add a SiP SMC to start an fTPM CRB command
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit

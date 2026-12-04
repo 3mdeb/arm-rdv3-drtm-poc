@@ -1,10 +1,13 @@
-From f78202db4fa1b59ab781f4896413db41a87675dc Mon Sep 17 00:00:00 2001
+From ed7c536e469c719c0250065d92938f9b63f7953f Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Thu, 3 Dec 2026 13:27:16 +0100
-Subject: [PATCH] feat(tpm): create a persistent AK and measure it into the RSE
+Subject: [PATCH 35/36] feat(tpm): bind the fTPM EK and AK to the RSE platform
+ token
 
-The EPS is new on every boot, so a verifier cannot keep the EK or an AK
-as a reference, and credential activation needs a round trip that a
+The EK certificate is the only link between the EK and the platform, and
+its CA key is built into BL31. A TPM quote does not show that it comes
+from the platform of a CCA platform token, and credential activation,
+which shows that an AK is under the EK, needs a round trip that a
 background-check verifier such as Veraison does not make.
 
 At initialisation, after the EK certificate, the fTPM creates an
@@ -12,35 +15,55 @@ attestation key, a restricted ECDSA (SHA-384) NIST P-384 signing primary
 of the endorsement hierarchy, and makes it persistent at 0x81010100, an
 owner handle: platform authorisation may only make platform hierarchy
 objects persistent, and the owner authValue is still empty then.
-ftpm_ak_public_sha256() returns the SHA-256 of its TPMT_PUBLIC.
+ftpm_ek_public_sha256() and ftpm_ak_public_sha256() return the SHA-256 of
+the TPMT_PUBLIC of each key, for the EK the bytes TPM2_CreatePrimary
+returned while provisioning the EK certificate, the same the OS gets for
+the EK template. Both return -ENOENT without the keys (no
+FTPM_EK_CA_KEY).
 
-On RD-V3, BL31 measures it into RSE slot 16 as the FTPM_AK software
-component, next to FTPM_EK in slot 15, so the platform token signed with
-the IAK vouches for the key that signs the quotes.
+On RD-V3, once the AP-RSE comms are up, BL31 extends RSE measurement
+slot 15 with the EK digest and slot 16 with the AK digest (algorithm
+SHA-256, software types FTPM_EK and FTPM_AK, zero signer ID) and locks
+the slots. Slots 0-7 hold the RSE images and 8-14 the AP firmware. The
+RSE reports them as software components of every platform token, signed
+with the IAK: the measurement is SHA-256(32 zero bytes || key digest),
+the extend of an empty slot. A verifier that checks them knows that the
+quotes the AK signs come from the platform of the token.
 ---
- drivers/tpm/ftpm/ftpm.c                       |  10 ++
- drivers/tpm/ftpm/lib/ftpm_ek.c                | 141 +++++++++++++++++-
- drivers/tpm/ftpm/lib/ftpm_lib.c               |   8 +
- include/drivers/tpm/ftpm.h                    |  13 ++
- .../platform/rdv3/rdv3_bl31_setup.c           |  47 +++---
- 5 files changed, 200 insertions(+), 19 deletions(-)
+ drivers/tpm/ftpm/ftpm.c                       |  20 +++
+ drivers/tpm/ftpm/lib/ftpm_ek.c                | 164 +++++++++++++++++-
+ drivers/tpm/ftpm/lib/ftpm_lib.c               |  18 ++
+ include/drivers/tpm/ftpm.h                    |  23 +++
+ .../neoverse_rd/platform/rdv3/platform.mk     |   2 +
+ .../platform/rdv3/rdv3_bl31_setup.c           |  65 +++++++
+ 6 files changed, 290 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/tpm/ftpm/ftpm.c b/drivers/tpm/ftpm/ftpm.c
-index 93e13eb16..56c85406a 100644
+index d8635c5a6..56c85406a 100644
 --- a/drivers/tpm/ftpm/ftpm.c
 +++ b/drivers/tpm/ftpm/ftpm.c
-@@ -27,6 +27,7 @@ int ftpm_lib_drtm_extend(unsigned int pcr, uint16_t alg, const uint8_t *digest,
+@@ -26,6 +26,8 @@ int ftpm_lib_drtm_extend(unsigned int pcr, uint16_t alg, const uint8_t *digest,
+ 			 uint32_t size);
  void ftpm_lib_drtm_cap_unused_banks(uint16_t used_alg, const uint8_t *dce_digest,
  				    uint32_t dce_digest_size);
- int ftpm_lib_ek_public_sha256(uint8_t *digest);
++int ftpm_lib_ek_public_sha256(uint8_t *digest);
 +int ftpm_lib_ak_public_sha256(uint8_t *digest);
  
  /* Run fn(arg) on the given stack (ftpm_stack.S) */
  uint64_t ftpm_stack_call(void *arg, uint64_t (*fn)(void *), void *stack_top);
-@@ -271,6 +272,15 @@ int ftpm_ek_public_sha256(uint8_t digest[FTPM_EK_PUBLIC_DIGEST_SIZE])
- 	return 0;
+@@ -261,6 +263,24 @@ out:
+ 	return SMC_OK;
  }
  
++int ftpm_ek_public_sha256(uint8_t digest[FTPM_EK_PUBLIC_DIGEST_SIZE])
++{
++	if (!ftpm_ready || (ftpm_lib_ek_public_sha256(digest) != 0)) {
++		return -ENOENT;
++	}
++
++	return 0;
++}
++
 +int ftpm_ak_public_sha256(uint8_t digest[FTPM_EK_PUBLIC_DIGEST_SIZE])
 +{
 +	if (!ftpm_ready || (ftpm_lib_ak_public_sha256(digest) != 0)) {
@@ -54,7 +77,7 @@ index 93e13eb16..56c85406a 100644
  {
  	uintptr_t buf_pa = crb_base + buf_offset;
 diff --git a/drivers/tpm/ftpm/lib/ftpm_ek.c b/drivers/tpm/ftpm/lib/ftpm_ek.c
-index f6bf5703d..62fbb8839 100644
+index 2fd756b38..62fbb8839 100644
 --- a/drivers/tpm/ftpm/lib/ftpm_ek.c
 +++ b/drivers/tpm/ftpm/lib/ftpm_ek.c
 @@ -19,12 +19,20 @@
@@ -79,22 +102,22 @@ index f6bf5703d..62fbb8839 100644
   *
   * The CA private key is in the BL31 image: this is only suitable for a proof
   * of concept with a test CA.
-@@ -54,10 +62,13 @@ uint16_t CryptHashBlock(uint16_t hash_alg, uint32_t data_size,
+@@ -53,6 +61,14 @@ uint16_t CryptHashBlock(uint16_t hash_alg, uint32_t data_size,
+ 			const uint8_t *data, uint32_t out_size, uint8_t *out);
  
  int ftpm_lib_provision_ek(void);
- int ftpm_lib_ek_public_sha256(uint8_t *digest);
++int ftpm_lib_ek_public_sha256(uint8_t *digest);
 +int ftpm_lib_ak_public_sha256(uint8_t *digest);
- 
--/* SHA-256 of the TPMT_PUBLIC of the EK, for the platform to measure */
++
 +/* SHA-256 of the TPMT_PUBLIC of the EK and the AK, for the platform to measure */
- static uint8_t ek_public_sha256[32];
- static bool ek_public_valid;
++static uint8_t ek_public_sha256[32];
++static bool ek_public_valid;
 +static uint8_t ak_public_sha256[32];
 +static bool ak_public_valid;
  
  /* TPM 2.0 constants (TPM 2.0 Library Part 2) */
  #define TPM_ST_NO_SESSIONS		0x8001U
-@@ -74,6 +85,7 @@ static bool ek_public_valid;
+@@ -69,6 +85,7 @@ int ftpm_lib_provision_ek(void);
  #define TPM_CC_FLUSH_CONTEXT		0x0165U
  #define TPM_CC_LOAD_EXTERNAL		0x0167U
  #define TPM_SU_CLEAR			0x0000U
@@ -102,7 +125,7 @@ index f6bf5703d..62fbb8839 100644
  #define TPM_RH_ENDORSEMENT		0x4000000BU
  #define TPM_RH_PLATFORM			0x4000000CU
  #define TPM_RH_NULL			0x40000007U
-@@ -126,6 +138,23 @@ static const uint8_t ek_policy_b_sha384[48] = {
+@@ -121,6 +138,23 @@ static const uint8_t ek_policy_b_sha384[48] = {
  	0x69, 0x96, 0x46, 0x15, 0x0F, 0x9F, 0xC0, 0x00, 0xF3, 0xF8, 0x0E, 0x12
  };
  
@@ -126,10 +149,22 @@ index f6bf5703d..62fbb8839 100644
  /* NV index of the ECC NIST P-384 EK certificate (high range) */
  #define EK_CERT_NV_INDEX	0x01C00016U
  #define EK_CERT_NV_ATTRIBUTES	(TPMA_NV_PPWRITE | TPMA_NV_WRITEDEFINE |   \
-@@ -446,6 +475,100 @@ static int tpm_create_ek(uint32_t *handle, uint8_t *x, uint8_t *y)
- 	return 0;
- }
+@@ -430,7 +464,109 @@ static int tpm_create_ek(uint32_t *handle, uint8_t *x, uint8_t *y)
+ 	pub.left = len;
+ 	pub.err = false;
  
+-	return parse_ecc_public(&pub, x, y);
++	if (parse_ecc_public(&pub, x, y) != 0) {
++		return -1;
++	}
++
++	(void)CryptHashBlock(TPM_ALG_SHA256, len, area,
++			     sizeof(ek_public_sha256), ek_public_sha256);
++	ek_public_valid = true;
++
++	return 0;
++}
++
 +/* TPM2_CreatePrimary(TPM_RH_ENDORSEMENT, AK template) */
 +static int tpm_create_ak(uint32_t *handle)
 +{
@@ -222,15 +257,23 @@ index f6bf5703d..62fbb8839 100644
 +	       AK_PERSISTENT_HANDLE);
 +
 +	return 0;
-+}
-+
- /* TPM2_LoadExternal of the CA signing key into the NULL hierarchy */
- static int tpm_load_ca_key(uint32_t *handle)
- {
-@@ -873,6 +996,16 @@ int ftpm_lib_ek_public_sha256(uint8_t *digest)
- 	return 0;
  }
  
+ /* TPM2_LoadExternal of the CA signing key into the NULL hierarchy */
+@@ -850,6 +986,26 @@ static void der_ek_tbs(struct buf *tbs, const uint8_t *x, const uint8_t *y)
+ 
+ static uint8_t ek_cert[CERT_MAX_SIZE];
+ 
++int ftpm_lib_ek_public_sha256(uint8_t *digest)
++{
++	if (!ek_public_valid) {
++		return -1;
++	}
++	memcpy(digest, ek_public_sha256, sizeof(ek_public_sha256));
++
++	return 0;
++}
++
 +int ftpm_lib_ak_public_sha256(uint8_t *digest)
 +{
 +	if (!ak_public_valid) {
@@ -244,7 +287,7 @@ index f6bf5703d..62fbb8839 100644
  int ftpm_lib_provision_ek(void)
  {
  	uint8_t x[P384_SIZE], y[P384_SIZE], digest[P384_SIZE];
-@@ -946,6 +1079,10 @@ int ftpm_lib_provision_ek(void)
+@@ -923,6 +1079,10 @@ int ftpm_lib_provision_ek(void)
  		NOTICE("fTPM: EK certificate (ECC P-384) in NV index 0x%x, %u bytes\n",
  		       EK_CERT_NV_INDEX, (unsigned int)cert.len);
  	}
@@ -256,21 +299,23 @@ index f6bf5703d..62fbb8839 100644
  shutdown:
  	if (tpm_startup_shutdown(TPM_CC_SHUTDOWN) != 0) {
 diff --git a/drivers/tpm/ftpm/lib/ftpm_lib.c b/drivers/tpm/ftpm/lib/ftpm_lib.c
-index 2ec8c4adf..6f0f4207a 100644
+index 5e2002cf0..6f0f4207a 100644
 --- a/drivers/tpm/ftpm/lib/ftpm_lib.c
 +++ b/drivers/tpm/ftpm/lib/ftpm_lib.c
-@@ -20,6 +20,7 @@
+@@ -19,6 +19,24 @@
+ #include "Manufacture_fp.h"
  
  int ftpm_lib_provision_ek(void);
- int ftpm_lib_ek_public_sha256(uint8_t *digest);
++int ftpm_lib_ek_public_sha256(uint8_t *digest);
 +int ftpm_lib_ak_public_sha256(uint8_t *digest);
- 
- #if !FTPM_EK_CERT
- int ftpm_lib_ek_public_sha256(uint8_t *digest)
-@@ -28,6 +29,13 @@ int ftpm_lib_ek_public_sha256(uint8_t *digest)
- 
- 	return -1;
- }
++
++#if !FTPM_EK_CERT
++int ftpm_lib_ek_public_sha256(uint8_t *digest)
++{
++	(void)digest;
++
++	return -1;
++}
 +
 +int ftpm_lib_ak_public_sha256(uint8_t *digest)
 +{
@@ -278,17 +323,28 @@ index 2ec8c4adf..6f0f4207a 100644
 +
 +	return -1;
 +}
- #endif
++#endif
  
  int ftpm_lib_init(void)
+ {
 diff --git a/include/drivers/tpm/ftpm.h b/include/drivers/tpm/ftpm.h
-index 9ed92dac3..f36758fbb 100644
+index 979f0ec03..f36758fbb 100644
 --- a/include/drivers/tpm/ftpm.h
 +++ b/include/drivers/tpm/ftpm.h
-@@ -80,6 +80,19 @@ int ftpm_drtm_cap_unused_banks(uint16_t used_alg, const uint8_t *dce_digest,
- #define FTPM_EK_PUBLIC_DIGEST_SIZE	32U
- int ftpm_ek_public_sha256(uint8_t digest[FTPM_EK_PUBLIC_DIGEST_SIZE]);
+@@ -70,6 +70,29 @@ int ftpm_drtm_extend(unsigned int pcr, uint16_t alg, const uint8_t *digest,
+ int ftpm_drtm_cap_unused_banks(uint16_t used_alg, const uint8_t *dce_digest,
+ 			       uint32_t dce_digest_size);
  
++/*
++ * SHA-256 of the TPMT_PUBLIC of the EK created at initialisation (with an EK
++ * certificate, FTPM_EK_CA_KEY), the same bytes the OS gets from
++ * TPM2_CreatePrimary with the EK template. A platform can measure it into a
++ * root of trust it reports, e.g. the RSE token, to bind the EK to the
++ * platform. Returns 0, or -ENOENT if there is no EK.
++ */
++#define FTPM_EK_PUBLIC_DIGEST_SIZE	32U
++int ftpm_ek_public_sha256(uint8_t digest[FTPM_EK_PUBLIC_DIGEST_SIZE]);
++
 +/*
 + * The attestation key the fTPM creates at initialisation with the EK: a
 + * restricted ECDSA (SHA-384) NIST P-384 signing key, a primary of the
@@ -305,11 +361,24 @@ index 9ed92dac3..f36758fbb 100644
  /*
   * Execute a TPM command from EL3 (e.g. by a D-CRTM). Returns the response
   * length, or 0 on error.
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk b/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
+index 5c1a44a42..77797d70b 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
+@@ -57,6 +57,8 @@ $(error NRD_EL3_FTPM=1 is not supported with PLAT_RESET_TO_BL31=1)
+ endif
+ $(eval $(call add_define_val,EL3_FTPM_SUPPORT,1))
+ include drivers/tpm/ftpm/ftpm.mk
++# BL31 measures the fTPM EK into an RSE slot (rdv3_bl31_setup.c)
++BL31_SOURCES		+=	lib/psa/measured_boot.c
+ endif
+ 
+ # DRTM (experimental in TF-A). With NRD_EL3_FTPM=1 the DRTM measurements are
 diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl31_setup.c b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl31_setup.c
-index c43f36ead..3116194b4 100644
+index 00947be18..3116194b4 100644
 --- a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl31_setup.c
 +++ b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl31_setup.c
-@@ -4,6 +4,8 @@
+@@ -4,13 +4,19 @@
   * SPDX-License-Identifier: BSD-3-Clause
   */
  
@@ -318,25 +387,32 @@ index c43f36ead..3116194b4 100644
  #include <common/debug.h>
  #include <drivers/arm/gic600_multichip.h>
  #include <drivers/arm/rse_comms.h>
-@@ -194,44 +196,55 @@ void __init bl31_plat_arch_setup(void)
- 
+ #include <drivers/arm/smmu_v3.h>
+ #include <lib/per_cpu/per_cpu.h>
  #if NRD_EL3_FTPM
- /*
-- * RSE measurement slot for the fTPM EK: slots 0-7 are the RSE images, 8-14
++#include <drivers/measured_boot/metadata.h>
+ #include <drivers/tpm/ftpm.h>
++#include <lib/psa/measured_boot.h>
++#include <psa/crypto_types.h>
++#include <psa/crypto_values.h>
+ #endif
+ #include <plat/arm/common/plat_arm.h>
+ #include <plat/common/platform.h>
+@@ -188,6 +194,60 @@ void __init bl31_plat_arch_setup(void)
+ 	gic_set_gicr_frames(rdv3mc_multichip_gicr_frames);
+ }
+ 
++#if NRD_EL3_FTPM
++/*
 + * RSE measurement slots for the fTPM keys: slots 0-7 are the RSE images, 8-14
-  * the AP firmware (rdv3_bl1/bl2_measured_boot.c).
-  */
- #define RDV3_FTPM_EK_MBOOT_SLOT		U(15)
- #define RDV3_FTPM_EK_SW_TYPE		"FTPM_EK"
++ * the AP firmware (rdv3_bl1/bl2_measured_boot.c).
++ */
++#define RDV3_FTPM_EK_MBOOT_SLOT		U(15)
++#define RDV3_FTPM_EK_SW_TYPE		"FTPM_EK"
 +#define RDV3_FTPM_AK_MBOOT_SLOT		U(16)
 +#define RDV3_FTPM_AK_SW_TYPE		"FTPM_AK"
- 
- /*
-- * Bind the EK of the EL3 fTPM to the platform: measure the SHA-256 of its
-- * TPMT_PUBLIC into an RSE slot and lock it. The RSE reports the slot as the
-- * FTPM_EK software component of its platform token, signed with the IAK, so
-- * a verifier knows which EK belongs to this platform instance. The slot holds
-- * SHA-256(32 zero bytes || measurement), the RSE extend of an empty slot.
++
++/*
 + * Bind a key of the EL3 fTPM to the platform: measure the SHA-256 of its
 + * TPMT_PUBLIC into an RSE slot and lock it. The RSE reports the slot as a
 + * software component of its platform token (sw_type FTPM_EK or FTPM_AK),
@@ -344,40 +420,30 @@ index c43f36ead..3116194b4 100644
 + * this platform instance on this boot: the AK, a restricted signing key, then
 + * vouches for the quotes. The slot holds SHA-256(32 zero bytes ||
 + * measurement), the RSE extend of an empty slot.
-  */
--static void rdv3_measure_ftpm_ek(void)
++ */
 +static void rdv3_measure_ftpm_key(uint8_t slot, const char *sw_type,
 +				  int (*public_sha256)(uint8_t *digest))
- {
- 	static const uint8_t signer_id[SIGNER_ID_MIN_SIZE];
- 	static const uint8_t version[1];
- 	uint8_t digest[FTPM_EK_PUBLIC_DIGEST_SIZE];
- 	psa_status_t status;
- 
--	if (ftpm_ek_public_sha256(digest) != 0) {
--		WARN("fTPM: no EK to measure\n");
++{
++	static const uint8_t signer_id[SIGNER_ID_MIN_SIZE];
++	static const uint8_t version[1];
++	uint8_t digest[FTPM_EK_PUBLIC_DIGEST_SIZE];
++	psa_status_t status;
++
 +	if (public_sha256(digest) != 0) {
 +		WARN("fTPM: no %s to measure\n", sw_type);
- 		return;
- 	}
- 
- 	status = rse_measured_boot_extend_measurement(
--			RDV3_FTPM_EK_MBOOT_SLOT, signer_id, sizeof(signer_id),
++		return;
++	}
++
++	status = rse_measured_boot_extend_measurement(
 +			slot, signer_id, sizeof(signer_id),
- 			version, 0U, PSA_ALG_SHA_256,
--			(const uint8_t *)RDV3_FTPM_EK_SW_TYPE,
--			sizeof(RDV3_FTPM_EK_SW_TYPE) - 1U,
++			version, 0U, PSA_ALG_SHA_256,
 +			(const uint8_t *)sw_type, strlen(sw_type),
- 			digest, sizeof(digest), true);
- 	if (status != PSA_SUCCESS) {
--		ERROR("fTPM: cannot measure the EK into RSE slot %u (%d)\n",
--		      RDV3_FTPM_EK_MBOOT_SLOT, status);
++			digest, sizeof(digest), true);
++	if (status != PSA_SUCCESS) {
 +		ERROR("fTPM: cannot measure %s into RSE slot %u (%d)\n",
 +		      sw_type, slot, status);
- 		return;
- 	}
--	NOTICE("fTPM: EK measured into RSE slot %u (%s)\n",
--	       RDV3_FTPM_EK_MBOOT_SLOT, RDV3_FTPM_EK_SW_TYPE);
++		return;
++	}
 +	NOTICE("fTPM: %s measured into RSE slot %u\n", sw_type, slot);
 +}
 +
@@ -387,18 +453,24 @@ index c43f36ead..3116194b4 100644
 +			      ftpm_ek_public_sha256);
 +	rdv3_measure_ftpm_key(RDV3_FTPM_AK_MBOOT_SLOT, RDV3_FTPM_AK_SW_TYPE,
 +			      ftpm_ak_public_sha256);
- }
- #endif /* NRD_EL3_FTPM */
- 
-@@ -301,7 +314,7 @@ void bl31_platform_setup(void)
++}
++#endif /* NRD_EL3_FTPM */
++
+ void bl31_platform_setup(void)
+ {
+ 	/*
+@@ -252,6 +312,11 @@ void bl31_platform_setup(void)
+ 	if (plat_rse_comms_init() != 0) {
+ 		WARN("Failed initializing AP-RSE comms.\n");
  	}
- #if NRD_EL3_FTPM
- 	else {
--		rdv3_measure_ftpm_ek();
++#if NRD_EL3_FTPM
++	else {
 +		rdv3_measure_ftpm_keys();
- 	}
- #endif
++	}
++#endif
  }
+ 
+ #if RESET_TO_BL31
 -- 
 2.55.0
 

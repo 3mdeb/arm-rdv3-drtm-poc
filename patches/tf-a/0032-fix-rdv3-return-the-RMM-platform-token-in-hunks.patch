@@ -1,7 +1,10 @@
-From a46ea56d5cdb41c79a4d4291658fafa7893c582c Mon Sep 17 00:00:00 2001
+From 76010750763a24d898e2bd6f1eaacce290e28f7a Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 2 Dec 2026 14:21:58 +0100
-Subject: [PATCH 33/34] fix(rdv3): return the RMM platform token in hunks
+Subject: [PATCH 32/36] fix(rdv3): return the RMM platform token in hunks
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
 Upstream TF-RMM asks for the platform token in hunks of 4080 bytes (its
 EL0 app shared page less the hunk header) and then, without the
@@ -11,26 +14,41 @@ asserted on the first request of RMM boot:
 
   ASSERT: plat/arm/board/neoverse_rd/platform/rdv3/rdv3_plat_attest_token.c:221
 
-Fetch the token from the RSE into a local buffer when the challenge is
-given, still waiting in BL31 for the whole token, and return it in
-hunks of the requested size with the remaining length, as FVP does.
+Since commit 7953d9aec ("feat(rdv3): add FIRME attestation platform
+hooks") it also returned -EAGAIN while the RSE builds the token, and the
+RMMD passes E_RMM_AGAIN to the RMM. The RMM calls again at once and
+rmm_el3_ifc_get_platform_token() prints "Failed to get platform token
+x0 = 0xfffffffffffffffa" on every call, so the RMM UART fills with the
+error during boot.
+
+When the challenge is given, fetch the token from the RSE into a local
+buffer with cca_attestation_get_plat_token(), which retries the PSA call
+until the RSE replies, as RD-V3 did before that commit and as the realm
+attestation key request does. Return it in hunks of the requested size
+with the remaining length, as FVP does. The FIRME hooks keep their
+non-blocking path. The RMM reaches this request once BL31 returns the
+realm attestation key, which needs "fix(mhu): block while waiting for
+the rest of a reply".
+
+Co-developed-by: Michał Iwanicki <michal.iwanicki@3mdeb.com>
+Signed-off-by: Michał Iwanicki <michal.iwanicki@3mdeb.com>
 ---
- .../platform/rdv3/rdv3_plat_attest_token.c    | 64 +++++++++++++++----
- 1 file changed, 52 insertions(+), 12 deletions(-)
+ .../platform/rdv3/rdv3_plat_attest_token.c    | 63 +++++++++++++++----
+ 1 file changed, 50 insertions(+), 13 deletions(-)
 
 diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_plat_attest_token.c b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_plat_attest_token.c
-index 8e98d7980..98ab669cd 100644
+index 565ca122a..98ab669cd 100644
 --- a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_plat_attest_token.c
 +++ b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_plat_attest_token.c
-@@ -5,6 +5,7 @@
-  */
- 
- #include <assert.h>
-+#include <errno.h>
+@@ -9,6 +9,7 @@
  #include <stdint.h>
  #include <string.h>
  
-@@ -213,26 +214,65 @@ uintptr_t firme_plat_shared_buf_addr(firme_instance_e instance,
++#include <cca_attestation.h>
+ #include <common/debug.h>
+ #include <delegated_attestation.h>
+ #include <initial_attestation.h>
+@@ -213,29 +214,65 @@ uintptr_t firme_plat_shared_buf_addr(firme_instance_e instance,
  
  #endif /* FIRME_SUPPORT */
  
@@ -53,26 +71,23 @@ index 8e98d7980..98ab669cd 100644
 -				   size_t hash_size, size_t *remaining_size)
 +				   size_t hash_size, uint64_t *remaining_size)
  {
+-	size_t token_len = 0U;
  	psa_status_t ret;
 +	size_t hunk_len;
- 
--	assert(*len == SZ_4K);
++
 +	if ((len == NULL) || (remaining_size == NULL) || (*len == 0U)) {
 +		return -EINVAL;
 +	}
  
--	/*
--	 * Wait in BL31 until the RSE returns the whole token. The RMM prints
--	 * an error for every E_RMM_AGAIN before it calls again.
--	 */
--	ret = cca_attestation_get_plat_token(buf, len, hash, hash_size);
--	if (ret != PSA_SUCCESS) {
--		ERROR("Unable to fetch CCA attestation token\n");
--		return -1;
+-	assert(*len == SZ_4K);
 +	if (hash_size != 0U) {
 +		rmm_token_len = sizeof(rmm_token_buf);
 +		rmm_token_offset = 0U;
-+
+ 
+-	ret = rse_delegated_attest_get_token((const uint8_t *)hash, hash_size,
+-					     (uint8_t *)buf, *len, &token_len);
+-	if (ret == PSA_OPERATION_INCOMPLETE) {
+-		return -EAGAIN;
 +		ret = cca_attestation_get_plat_token((uintptr_t)rmm_token_buf,
 +						     &rmm_token_len, hash,
 +						     hash_size);
@@ -86,21 +101,25 @@ index 8e98d7980..98ab669cd 100644
 +	} else if (rmm_token_offset >= rmm_token_len) {
 +		/* No token is being returned */
 +		return -EINVAL;
-+	}
-+
+ 	}
+ 
+-	if (ret != PSA_SUCCESS) {
+-		ERROR("Unable to fetch CCA attestation token\n");
+-		return -1;
 +	hunk_len = rmm_token_len - rmm_token_offset;
 +	if (hunk_len > *len) {
 +		hunk_len = *len;
  	}
  
+-	*len = token_len;
 -	assert(*len <= SZ_4K);
 +	(void)memcpy((void *)buf, &rmm_token_buf[rmm_token_offset], hunk_len);
 +	rmm_token_offset += hunk_len;
-+
-+	*len = hunk_len;
-+	*remaining_size = rmm_token_len - rmm_token_offset;
  
 -	*remaining_size = 0;
++	*len = hunk_len;
++	*remaining_size = rmm_token_len - rmm_token_offset;
++
 +	if (*remaining_size == 0U) {
 +		rmm_token_len = 0U;
 +		rmm_token_offset = 0U;
