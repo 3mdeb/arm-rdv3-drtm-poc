@@ -1,4 +1,4 @@
-From 98917d7582c41e9de89b56ea122a09788aee9cdc Mon Sep 17 00:00:00 2001
+From bb3860841509532e9972a19a5840600d9be52a03 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 16 Dec 2026 11:12:07 +0100
 Subject: [PATCH 1/5] rdv3: add TPM secure partition and DRTM build options
@@ -17,9 +17,10 @@ DRTM_SUPPORT=1.
 Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
 ---
  build-target-bins.sh      |  14 +++++
- build-trusted-services.sh | 105 ++++++++++++++++++++++++++++++++++++++
- configs/rdv3/rdv3         |  29 +++++++++++
- 3 files changed, 148 insertions(+)
+ build-test-uefi.sh        |   5 ++
+ build-trusted-services.sh | 108 ++++++++++++++++++++++++++++++++++++++
+ configs/rdv3/rdv3         |  29 ++++++++++
+ 4 files changed, 156 insertions(+)
  create mode 100755 build-trusted-services.sh
 
 diff --git a/build-target-bins.sh b/build-target-bins.sh
@@ -68,12 +69,28 @@ index 322e5ef..8572a0a 100755
  						fi
  					fi
  
+diff --git a/build-test-uefi.sh b/build-test-uefi.sh
+index ca6aa1e..3b492df 100755
+--- a/build-test-uefi.sh
++++ b/build-test-uefi.sh
+@@ -80,6 +80,11 @@ __do_override_build_configs()
+         #Hafnium binary is needed by TF-A. Build it before TF-A.
+ 		BUILD_SCRIPTS="build-hafnium.sh $BUILD_SCRIPTS"
+ 	fi
++	if [ "$TS_BUILD_ENABLED" == "1" ] ; then
++		#The Trusted Services SP is packaged into the FIP: build it
++		#before build-target-bins.sh.
++		BUILD_SCRIPTS="${BUILD_SCRIPTS/build-target-bins.sh/build-trusted-services.sh build-target-bins.sh}"
++	fi
+ 	echo "BUILD_SCRIPTS="$BUILD_SCRIPTS
+ }
+ 
 diff --git a/build-trusted-services.sh b/build-trusted-services.sh
 new file mode 100755
-index 0000000..486e4cb
+index 0000000..e426752
 --- /dev/null
 +++ b/build-trusted-services.sh
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,108 @@
 +#!/usr/bin/env bash
 +
 +# Copyright (c) 2026, 3mdeb. All rights reserved.
@@ -135,6 +152,9 @@ index 0000000..486e4cb
 +{
 +	if [ "$TS_BUILD_ENABLED" == "1" ]; then
 +		local build_dir=$(ts_build_dir)
++
++		# The SP is built with the bare-metal AArch64 toolchain
++		export PATH="$HOME/.local/bin:$GCC_AARCH64_PATH:$PATH"
 +
 +		echo
 +		echo -e "${GREEN}Building Trusted Services $TS_SP_NAME SP on [`date`]${NORMAL}"

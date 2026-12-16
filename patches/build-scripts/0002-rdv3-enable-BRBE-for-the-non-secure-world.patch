@@ -1,4 +1,4 @@
-From 1007c6acfc2ef061d32fd67a23c6cedd9c116147 Mon Sep 17 00:00:00 2001
+From fd2169bb0e2a21cd9c3738eda230502c4d834e82 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Filip=20Lewi=C5=84ski?= <filip.lewinski@3mdeb.com>
 Date: Fri, 16 Oct 2026 15:46:45 +0200
 Subject: [PATCH 2/5] rdv3: enable BRBE for the non-secure world
