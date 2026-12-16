@@ -1,0 +1,274 @@
+From efe4fadc01798903ac133b1686eb6a6adb40434f Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 16 Dec 2026 14:12:15 +0100
+Subject: [PATCH 9/9] fix(ftpm): keep the volatile NV image in RAM
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The SP aborted on a NULL access in ComputeCpHash() right after "TPM init
+done", running TPM2_Startup for the EK provisioning.
+
+The ms-tpm-20-ref PSA port does not only work on its RAM copy of the NV
+(s_NV): _TPM_Init() after a power loss calls _plat__NVEnable() again,
+which erases s_NV and reads the image back from protected storage. The
+volatile NV backend dropped every write and reported the object as
+missing, so the image TPM_Manufacture() had just committed was lost and
+the persistent data read back as erased NV (0xFF): every command was
+audited with an unknown audit hash algorithm, for which there is no
+cpHash.
+
+Keep the one object the TPM commits (the NV image, up to 16 KiB) in RAM.
+Nothing still survives a boot.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ .../ftpm/env/commonsp/ftpm_volatile_nv.c      | 133 ++++++++++++++----
+ .../ftpm/env/commonsp/ftpm_volatile_nv.h      |  16 ++-
+ 2 files changed, 118 insertions(+), 31 deletions(-)
+
+diff --git a/deployments/ftpm/env/commonsp/ftpm_volatile_nv.c b/deployments/ftpm/env/commonsp/ftpm_volatile_nv.c
+index 02b730b7..3ade5580 100644
+--- a/deployments/ftpm/env/commonsp/ftpm_volatile_nv.c
++++ b/deployments/ftpm/env/commonsp/ftpm_volatile_nv.c
+@@ -4,28 +4,65 @@
+  *
+  * Storage backend for a TPM whose NV is volatile: the platform has no
+  * secure storage partition the fTPM SP could use. The ms-tpm-20-ref PSA port
+- * keeps the whole NV image in RAM (s_NV) and only writes it to protected
+- * storage on commit, so the RAM copy is the NV and this backend only accepts
+- * the writes. The NV is empty on every boot: the TPM is manufactured on every
+- * boot and creates its seeds again (see MS_TPM_USE_PLATFORM_EPS for an EK
+- * that survives it).
++ * works on a RAM copy of the NV image (s_NV), writes all of it to protected
++ * storage on every commit and reads it back whenever _TPM_Init() follows a
++ * power loss. This backend keeps that one object in RAM, so the image
++ * survives within a boot but not across boots: the TPM is manufactured on
++ * every boot and creates its seeds again (see MS_TPM_USE_PLATFORM_EPS for an
++ * EK that survives it).
+  */
+ 
+ #include <protocols/service/psa/packed-c/status.h>
+ #include <stddef.h>
++#include <string.h>
+ 
+ #include "ftpm_volatile_nv.h"
+ 
++static struct ftpm_volatile_nv *find(void *context, uint64_t uid)
++{
++	struct ftpm_volatile_nv *nv = (struct ftpm_volatile_nv *)context;
++
++	return (nv->in_use && nv->uid == uid) ? nv : NULL;
++}
++
++/* The object with this UID, created empty with the given capacity if needed */
++static psa_status_t claim(struct ftpm_volatile_nv *nv, uint64_t uid, size_t capacity)
++{
++	if (nv->in_use && nv->uid != uid)
++		return PSA_ERROR_INSUFFICIENT_STORAGE;
++
++	if (capacity > sizeof(nv->data))
++		return PSA_ERROR_INSUFFICIENT_STORAGE;
++
++	if (!nv->in_use) {
++		nv->in_use = true;
++		nv->uid = uid;
++		nv->len = 0;
++	}
++
++	return PSA_SUCCESS;
++}
++
+ static psa_status_t volatile_nv_set(void *context, uint32_t client_id, uint64_t uid,
+ 				    size_t data_length, const void *p_data, uint32_t create_flags)
+ {
+-	(void)context;
++	struct ftpm_volatile_nv *nv = (struct ftpm_volatile_nv *)context;
++	psa_status_t status;
++
+ 	(void)client_id;
+-	(void)uid;
+-	(void)data_length;
+-	(void)p_data;
+ 	(void)create_flags;
+ 
++	if (data_length && !p_data)
++		return PSA_ERROR_INVALID_ARGUMENT;
++
++	status = claim(nv, uid, data_length);
++	if (status != PSA_SUCCESS)
++		return status;
++
++	if (data_length)
++		memcpy(nv->data, p_data, data_length);
++	nv->len = data_length;
++
+ 	return PSA_SUCCESS;
+ }
+ 
+@@ -33,35 +70,61 @@ static psa_status_t volatile_nv_get(void *context, uint32_t client_id, uint64_t
+ 				    size_t data_offset, size_t data_size, void *p_data,
+ 				    size_t *p_data_length)
+ {
+-	(void)context;
++	struct ftpm_volatile_nv *nv = find(context, uid);
++	size_t len;
++
+ 	(void)client_id;
+-	(void)uid;
+-	(void)data_offset;
+-	(void)data_size;
+-	(void)p_data;
+ 
+ 	*p_data_length = 0;
+ 
+ 	/* Nothing survives a boot: the TPM manufactures a new NV image */
+-	return PSA_ERROR_DOES_NOT_EXIST;
++	if (!nv)
++		return PSA_ERROR_DOES_NOT_EXIST;
++
++	if (data_offset > nv->len)
++		return PSA_ERROR_INVALID_ARGUMENT;
++
++	len = nv->len - data_offset;
++	if (len > data_size)
++		len = data_size;
++	if (len && !p_data)
++		return PSA_ERROR_INVALID_ARGUMENT;
++
++	if (len)
++		memcpy(p_data, &nv->data[data_offset], len);
++	*p_data_length = len;
++
++	return PSA_SUCCESS;
+ }
+ 
+ static psa_status_t volatile_nv_get_info(void *context, uint32_t client_id, uint64_t uid,
+ 					 struct psa_storage_info_t *p_info)
+ {
+-	(void)context;
++	struct ftpm_volatile_nv *nv = find(context, uid);
++
+ 	(void)client_id;
+-	(void)uid;
+-	(void)p_info;
+ 
+-	return PSA_ERROR_DOES_NOT_EXIST;
++	if (!nv)
++		return PSA_ERROR_DOES_NOT_EXIST;
++
++	p_info->capacity = (uint32_t)sizeof(nv->data);
++	p_info->size = (uint32_t)nv->len;
++	p_info->flags = 0;
++
++	return PSA_SUCCESS;
+ }
+ 
+ static psa_status_t volatile_nv_remove(void *context, uint32_t client_id, uint64_t uid)
+ {
+-	(void)context;
++	struct ftpm_volatile_nv *nv = find(context, uid);
++
+ 	(void)client_id;
+-	(void)uid;
++
++	if (!nv)
++		return PSA_ERROR_DOES_NOT_EXIST;
++
++	nv->in_use = false;
++	nv->len = 0;
+ 
+ 	return PSA_SUCCESS;
+ }
+@@ -69,25 +132,32 @@ static psa_status_t volatile_nv_remove(void *context, uint32_t client_id, uint64
+ static psa_status_t volatile_nv_create(void *context, uint32_t client_id, uint64_t uid,
+ 				       size_t capacity, uint32_t create_flags)
+ {
+-	(void)context;
+ 	(void)client_id;
+-	(void)uid;
+-	(void)capacity;
+ 	(void)create_flags;
+ 
+-	return PSA_SUCCESS;
++	return claim((struct ftpm_volatile_nv *)context, uid, capacity);
+ }
+ 
+ static psa_status_t volatile_nv_set_extended(void *context, uint32_t client_id, uint64_t uid,
+ 					     size_t data_offset, size_t data_length,
+ 					     const void *p_data)
+ {
+-	(void)context;
++	struct ftpm_volatile_nv *nv = find(context, uid);
++
+ 	(void)client_id;
+-	(void)uid;
+-	(void)data_offset;
+-	(void)data_length;
+-	(void)p_data;
++
++	if (!nv)
++		return PSA_ERROR_DOES_NOT_EXIST;
++
++	if (data_offset > nv->len || data_length > sizeof(nv->data) - data_offset)
++		return PSA_ERROR_INVALID_ARGUMENT;
++	if (data_length && !p_data)
++		return PSA_ERROR_INVALID_ARGUMENT;
++
++	if (data_length)
++		memcpy(&nv->data[data_offset], p_data, data_length);
++	if (data_offset + data_length > nv->len)
++		nv->len = data_offset + data_length;
+ 
+ 	return PSA_SUCCESS;
+ }
+@@ -108,6 +178,9 @@ struct storage_backend *ftpm_volatile_nv_init(struct ftpm_volatile_nv *context)
+ 		volatile_nv_get_support
+ 	};
+ 
++	context->in_use = false;
++	context->uid = 0;
++	context->len = 0;
+ 	context->backend.context = context;
+ 	context->backend.interface = &interface;
+ 
+diff --git a/deployments/ftpm/env/commonsp/ftpm_volatile_nv.h b/deployments/ftpm/env/commonsp/ftpm_volatile_nv.h
+index 354e2321..de220277 100644
+--- a/deployments/ftpm/env/commonsp/ftpm_volatile_nv.h
++++ b/deployments/ftpm/env/commonsp/ftpm_volatile_nv.h
+@@ -6,17 +6,31 @@
+ #ifndef FTPM_VOLATILE_NV_H
+ #define FTPM_VOLATILE_NV_H
+ 
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
+ #include "service/secure_storage/backend/storage_backend.h"
+ 
++/* Size of the ms-tpm-20-ref NV image (NV_MEMORY_SIZE of TpmProfile.h) */
++#ifndef FTPM_VOLATILE_NV_SIZE
++#define FTPM_VOLATILE_NV_SIZE	(16 * 1024)
++#endif
++
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
+ 
+ struct ftpm_volatile_nv {
+ 	struct storage_backend backend;
++	/* The one object it holds: the NV image the TPM commits */
++	bool in_use;
++	uint64_t uid;
++	size_t len;
++	uint8_t data[FTPM_VOLATILE_NV_SIZE];
+ };
+ 
+-/* A storage backend for the TPM NV image that keeps nothing across boots */
++/* A storage backend for the TPM NV image in RAM, which keeps nothing across boots */
+ struct storage_backend *ftpm_volatile_nv_init(struct ftpm_volatile_nv *context);
+ 
+ #ifdef __cplusplus
+-- 
+2.55.0
+
