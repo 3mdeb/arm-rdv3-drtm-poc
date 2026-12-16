@@ -1,0 +1,40 @@
+From d843c6bdbb44bf11be24ffd717e887ecf65c9a53 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 16 Dec 2026 13:16:29 +0100
+Subject: [PATCH 6/6] fix(tools): accept pyelftools 0.31 or later
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+elf_segments_to_manifest.py requires exactly pyelftools 0.31, so the SP
+build fails in an environment that also builds upstream TF-RMM, which
+requires pyelftools 0.32 or later. The ELF segment, section and GNU
+property note interfaces the script uses are unchanged in 0.32 and
+0.33, and the script writes the same manifest regions with 0.31, 0.32
+and 0.33. Accept 0.31 or later.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ tools/python/elf_segments_to_manifest.py | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/tools/python/elf_segments_to_manifest.py b/tools/python/elf_segments_to_manifest.py
+index 378c318d..1ff7f5a5 100644
+--- a/tools/python/elf_segments_to_manifest.py
++++ b/tools/python/elf_segments_to_manifest.py
+@@ -16,7 +16,11 @@ from elftools import __version__ as module_version
+ from elftools.elf.elffile import ELFFile
+ from elftools.elf.constants import P_FLAGS
+ 
+-assert module_version == "0.31"
++# 0.31 or later: the ELF segment, section and GNU property note interfaces
++# used here are the same in later versions, and other firmware projects (e.g.
++# TF-RMM) need pyelftools 0.32 or later in the same build environment.
++assert tuple(int(x) for x in module_version.split(".")[:2]) >= (0, 31), \
++    f"pyelftools {module_version} is older than 0.31"
+ 
+ class ElfSegmentsToManifest:
+     """
+-- 
+2.55.0
+

@@ -1,7 +1,7 @@
 From 5d9486252403dce6df945722ca02b2b1e2b4fd12 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 16 Dec 2026 10:51:40 +0100
-Subject: [PATCH 2/5] feat(tpm): run commands at a locality and add the D-CRTM
+Subject: [PATCH 2/6] feat(tpm): run commands at a locality and add the D-CRTM
  hash sequence
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
