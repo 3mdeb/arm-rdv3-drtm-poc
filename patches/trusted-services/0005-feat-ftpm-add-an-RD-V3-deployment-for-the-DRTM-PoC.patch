@@ -1,4 +1,4 @@
-From 147f30248d2c9e07339465dc55e68f64f2ac3f09 Mon Sep 17 00:00:00 2001
+From ba9bec201b4150d7795f598332b5205611a73443 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 16 Dec 2026 10:58:30 +0100
 Subject: [PATCH 5/5] feat(ftpm): add an RD-V3 deployment for the DRTM PoC
@@ -45,12 +45,12 @@ Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
  .../ftpm/env/commonsp/ftpm_ek_ca_gen.py       |  249 ++++
  deployments/ftpm/env/commonsp/ftpm_handoff.c  |  211 ++++
  deployments/ftpm/env/commonsp/ftpm_handoff.h  |   76 ++
- deployments/ftpm/env/commonsp/ftpm_sp.c       |   98 ++
+ deployments/ftpm/env/commonsp/ftpm_sp.c       |  100 ++
  deployments/ftpm/env/commonsp/ftpm_sp.cmake   |   73 +-
  .../ftpm/env/commonsp/ftpm_volatile_nv.c      |  115 ++
  .../ftpm/env/commonsp/ftpm_volatile_nv.h      |   26 +
  deployments/ftpm/infra/ms_tpm_backend.cmake   |   10 +-
- 12 files changed, 2208 insertions(+), 2 deletions(-)
+ 12 files changed, 2210 insertions(+), 2 deletions(-)
  create mode 100644 deployments/ftpm/config/rdv3-sp/CMakeLists.txt
  create mode 100644 deployments/ftpm/config/rdv3-sp/rdv3_ftpm.dts.in
  create mode 100644 deployments/ftpm/env/commonsp/ftpm_ek.c
@@ -1992,10 +1992,10 @@ index 00000000..f6786d39
 +
 +#endif /* FTPM_HANDOFF_H */
 diff --git a/deployments/ftpm/env/commonsp/ftpm_sp.c b/deployments/ftpm/env/commonsp/ftpm_sp.c
-index 733eb920..a2b23d78 100644
+index 733eb920..abf1dc62 100644
 --- a/deployments/ftpm/env/commonsp/ftpm_sp.c
 +++ b/deployments/ftpm/env/commonsp/ftpm_sp.c
-@@ -28,8 +28,31 @@
+@@ -28,12 +28,36 @@
  
  #include "ftpm_sp.h"
  
@@ -2027,7 +2027,20 @@ index 733eb920..a2b23d78 100644
  
  static uint8_t tx_buffer[4096] __aligned(4096);
  static uint8_t rx_buffer[4096] __aligned(4096);
-@@ -60,6 +83,12 @@ void __noreturn sp_main(union ffa_boot_info *boot_info)
+ 
++#if CFG_REPLAY_EVENT_LOG
+ static int init_event_log(union ffa_boot_info *boot_info)
+ {
+ 	struct config_blob config_blob;
+@@ -51,6 +75,7 @@ static int init_event_log(union ffa_boot_info *boot_info)
+ 
+ 	return SP_RESULT_OK;
+ }
++#endif /* CFG_REPLAY_EVENT_LOG */
+ 
+ void __noreturn sp_main(union ffa_boot_info *boot_info)
+ {
+@@ -60,6 +85,12 @@ void __noreturn sp_main(union ffa_boot_info *boot_info)
  	struct tpm_crb_ffa_ep rpc_endpoint = { 0 };
  	struct rpc_service_interface *service_iface = NULL;
  	struct storage_backend *storage_backend = NULL;
@@ -2040,7 +2053,7 @@ index 733eb920..a2b23d78 100644
  	psa_status_t status = PSA_ERROR_GENERIC_ERROR;
  	sp_result sp_res = SP_RESULT_INTERNAL_ERROR;
  	struct sp_msg resp_msg = { 0 };
-@@ -107,8 +136,25 @@ void __noreturn sp_main(union ffa_boot_info *boot_info)
+@@ -107,8 +138,25 @@ void __noreturn sp_main(union ffa_boot_info *boot_info)
  	DMSG("Found TPM CRB S careveout with address: 0x%lx, size: %ld",
  		tpm_crb_s_region.base_addr, tpm_crb_s_region.io_region_size);
  
@@ -2066,7 +2079,7 @@ index 733eb920..a2b23d78 100644
  	if (!storage_backend) {
  		EMSG("Failed to create storage factory");
  		goto fatal_error;
-@@ -127,10 +173,49 @@ void __noreturn sp_main(union ffa_boot_info *boot_info)
+@@ -127,10 +175,49 @@ void __noreturn sp_main(union ffa_boot_info *boot_info)
  		goto fatal_error;
  	}
  
@@ -2116,7 +2129,7 @@ index 733eb920..a2b23d78 100644
  
  #if CFG_REPLAY_EVENT_LOG
  	if (SP_RESULT_INTERNAL_ERROR == init_event_log(boot_info)) {
-@@ -148,6 +233,19 @@ void __noreturn sp_main(union ffa_boot_info *boot_info)
+@@ -148,6 +235,19 @@ void __noreturn sp_main(union ffa_boot_info *boot_info)
  		goto fatal_error;
  	}
  
