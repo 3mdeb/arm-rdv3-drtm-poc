@@ -326,7 +326,7 @@ trusted-services  upstream c9865ee36a2f0e4a48f01cee731a36b2bf8c2216 + patches/tr
 tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (34 patches)
 rmm               upstream 2daea41fca407d18a9e56e8e64482c1912972504 (no patches)
 tf-a-tests        upstream 272b8ce49111b6e7ac730faff726d2d057db4617 + patches/tf-a-tests/ (3 patches)
-edk2-platforms    RD-INFRA-2025.07.03 + patches/edk2-platforms/    (4 patches)
+edk2-platforms    RD-INFRA-2025.07.03 + patches/edk2-platforms/    (5 patches)
 build-scripts     RD-INFRA-2025.07.03 + patches/build-scripts/     (5 patches)
 container-scripts RD-INFRA-2024.12.20 + patches/container-scripts/ (2 patches)
 tf-m              RD-INFRA-2025.07.03 + patches/tf-m/              (1 patch)
@@ -418,8 +418,10 @@ Hafnium and StMM). On the EDK2 side that adds:
 * the TPM2 ACPI table (start method 15, with the SP's FF-A ID `0x8002` in
   the start method parameters) and an `MSFT0101` device (`TPM0`) for the OS,
 * `Tpm2DeviceLibCrbFfa` (SgiPkg), the TPM2 device library for the CRB/FF-A
-  interface (`FFA_MSG_SEND_DIRECT_REQ` from EL2/EL1 to the SP), and the CRB
-  pages of localities 0-3 in the PEI/DXE MMU map,
+  interface (`FFA_MSG_SEND_DIRECT_REQ` from EL2/EL1 to the SP, through its
+  own SMC helper: `ArmCallSmc()` returns x0-x3 only and the TPM service
+  status is in x4; patch 0005), and the CRB pages of localities 0-3 in the
+  PEI/DXE MMU map,
 * the TCG2 stack (`SgiPkg/TpmSp.dsc.inc`): TpmSpConfigPei (TPM 2.0
   device selection, replaces Tcg2ConfigPei which defaults to TPM 1.2), Tcg2Pei
   (TPM2_Startup, firmware measurements), Tcg2Dxe (EFI_TCG2_PROTOCOL, event
