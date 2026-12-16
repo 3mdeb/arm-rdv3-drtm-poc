@@ -1,0 +1,102 @@
+From b367835b07b540bdf6f10b725f09a2add8172940 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 16 Dec 2026 14:23:58 +0100
+Subject: [PATCH 10/10] fix(ms_tpm): convert only the significant limbs of
+ MbedTLS bignums
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The fTPM SP went into TPM failure mode (TPM fail: BnFromMbed:51) on its
+first ECC NIST P-384 TPM2_CreatePrimary: BnFromMbed() required the
+allocated limb count of the mbedtls_mpi, which the MbedTLS ECP
+arithmetic leaves larger than the value, to fit into the TPM bignum.
+
+Patch ms-tpm-20-ref to check and copy only the significant limbs.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ ...-significant-limbs-of-an-MbedTLS-big.patch | 58 +++++++++++++++++++
+ external/ms_tpm/ms_tpm.cmake                  |  1 +
+ 2 files changed, 59 insertions(+)
+ create mode 100644 external/ms_tpm/0005-Convert-only-the-significant-limbs-of-an-MbedTLS-big.patch
+
+diff --git a/external/ms_tpm/0005-Convert-only-the-significant-limbs-of-an-MbedTLS-big.patch b/external/ms_tpm/0005-Convert-only-the-significant-limbs-of-an-MbedTLS-big.patch
+new file mode 100644
+index 00000000..e824ba42
+--- /dev/null
++++ b/external/ms_tpm/0005-Convert-only-the-significant-limbs-of-an-MbedTLS-big.patch
+@@ -0,0 +1,58 @@
++From 9f0b35d367af5acac671f5a7cdacd523738acb23 Mon Sep 17 00:00:00 2001
++From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
++Date: Wed, 16 Dec 2026 14:23:44 +0100
++Subject: [PATCH] Convert only the significant limbs of an MbedTLS bignum
++MIME-Version: 1.0
++Content-Type: text/plain; charset=UTF-8
++Content-Transfer-Encoding: 8bit
++
++BnFromMbed() required the limb count of the mbedtls_mpi (private_n) to
++fit into the TPM bignum. That count is the allocation of the MbedTLS
++number, not the size of its value: the MbedTLS arithmetic leaves it
++larger, e.g. for the coordinates of an ECP point multiplication result.
++Creating an ECC NIST P-384 primary key then put the TPM into failure
++mode (TPM fail: BnFromMbed:51).
++
++Drop the zero high-order limbs before the check and the copy.
++
++Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
++---
++ TPMCmd/tpm/src/crypt/mbed/TpmToMbedMath.c | 14 +++++++++++---
++ 1 file changed, 11 insertions(+), 3 deletions(-)
++
++diff --git a/TPMCmd/tpm/src/crypt/mbed/TpmToMbedMath.c b/TPMCmd/tpm/src/crypt/mbed/TpmToMbedMath.c
++index bad931b..ad6d96e 100644
++--- a/TPMCmd/tpm/src/crypt/mbed/TpmToMbedMath.c
+++++ b/TPMCmd/tpm/src/crypt/mbed/TpmToMbedMath.c
++@@ -43,17 +43,25 @@
++ // This function converts a mbedtls_mpi to a TPM bignum. In this implementation
++ // it is assumed that MbedTLS uses the same format for a big number as does the
++ // TPM -- an array of native-endian words in little-endian order.
+++// The limb count of a mbedtls_mpi (private_n) is its allocation, which the
+++// MbedTLS arithmetic (e.g. the ECP point multiplication) leaves larger than the
+++// value: only the significant limbs have to fit into the TPM bignum.
++ void BnFromMbed(bigNum bn, mbedtls_mpi *mbedBn)
++ {
++     uint32_t i;
+++    uint32_t n;
++ 
++     if(bn != NULL) {
++-        pAssert((unsigned)mbedBn->private_n <= BnGetAllocated(bn));
+++        n = (uint32_t)mbedBn->private_n;
+++        while(n > 0 && mbedBn->private_p[n - 1] == 0)
+++            n--;
++ 
++-        for(i = 0; i < mbedBn->private_n; i++)
+++        pAssert(n <= BnGetAllocated(bn));
+++
+++        for(i = 0; i < n; i++)
++             bn->d[i] = mbedBn->private_p[i];
++ 
++-        BnSetTop(bn, mbedBn->private_n);
+++        BnSetTop(bn, n);
++     }
++ }
++ 
++-- 
++2.55.0
++
+diff --git a/external/ms_tpm/ms_tpm.cmake b/external/ms_tpm/ms_tpm.cmake
+index aef3c90d..070fb457 100644
+--- a/external/ms_tpm/ms_tpm.cmake
++++ b/external/ms_tpm/ms_tpm.cmake
+@@ -83,6 +83,7 @@ set(GIT_OPTIONS
+ 		COMMAND git am ${CMAKE_CURRENT_LIST_DIR}/0002-Add-PSA-platform-port.patch
+ 		COMMAND git am ${CMAKE_CURRENT_LIST_DIR}/0003-Add-CMake-support.patch
+ 		COMMAND git am ${CMAKE_CURRENT_LIST_DIR}/0004-Declare-_plat__GetEPS-for-USE_PLATFORM_EPS.patch
++		COMMAND git am ${CMAKE_CURRENT_LIST_DIR}/0005-Convert-only-the-significant-limbs-of-an-MbedTLS-big.patch
+ 		COMMAND git reset bf-am
+ )
+ 
+-- 
+2.55.0
+
