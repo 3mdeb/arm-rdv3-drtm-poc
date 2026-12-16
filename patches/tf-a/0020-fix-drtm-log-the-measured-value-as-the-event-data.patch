@@ -1,4 +1,4 @@
-From 18a3a7b8e575c6b4a6a5d95021f2c8cbcba3a37b Mon Sep 17 00:00:00 2001
+From e3ba90a64f9e2e2367ddcbe484d2c0201f8fb4c4 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Iwanicki?= <michal.iwanicki@3mdeb.com>
 Date: Wed, 28 Oct 2026 15:14:17 +0100
 Subject: [PATCH 20/34] fix(drtm): log the measured value as the event data

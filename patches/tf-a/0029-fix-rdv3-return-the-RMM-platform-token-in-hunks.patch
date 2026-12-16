@@ -1,4 +1,4 @@
-From ac9cae948e5411d1990e3c85019ebe14daeb7f88 Mon Sep 17 00:00:00 2001
+From cb3a654f6cd041bad673ab67641bbf0b32d5cebb Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 2 Dec 2026 14:21:58 +0100
 Subject: [PATCH 29/34] fix(rdv3): return the RMM platform token in hunks

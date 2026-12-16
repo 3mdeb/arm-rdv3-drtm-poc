@@ -1,4 +1,4 @@
-From d23609cec0210893cb1143f673e4dbd8f7521f13 Mon Sep 17 00:00:00 2001
+From c7bb72e216f7e1c9f406ecb21c00a4670cb1c91e Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 16 Dec 2026 11:07:56 +0100
 Subject: [PATCH 32/34] feat(rdv3): bind the TPM SP EK and AK to the RSE
@@ -51,7 +51,7 @@ index 674567d38..b059893f6 100644
  
  # DRTM (experimental in TF-A). With NRD_TPM_SP=1 the DRTM measurements are
 diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_tpm_sp.c b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_tpm_sp.c
-index ad4fdbdda..d5beea3e5 100644
+index ea7cb4515..9a77bc340 100644
 --- a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_tpm_sp.c
 +++ b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_tpm_sp.c
 @@ -14,7 +14,8 @@
@@ -64,10 +64,10 @@ index ad4fdbdda..d5beea3e5 100644
   */
  
  #include <assert.h>
-@@ -25,11 +26,15 @@
- #include <arch.h>
+@@ -26,11 +27,15 @@
  #include <arch_helpers.h>
  #include <common/debug.h>
+ #include <common/runtime_svc.h>
 +#include <drivers/measured_boot/metadata.h>
  #include <lib/el3_runtime/context_mgmt.h>
  #include <lib/mmio.h>
@@ -80,7 +80,7 @@ index ad4fdbdda..d5beea3e5 100644
  #include <psa_manifest/sid.h>
  #include <rse_crypto_defs.h>
  #include <services/el3_spmd_logical_sp.h>
-@@ -73,7 +78,17 @@ CASSERT(sizeof(struct rdv3_tpm_handoff) <= NRD_TPM_SP_HANDOFF_SIZE,
+@@ -74,7 +79,17 @@ CASSERT(sizeof(struct rdv3_tpm_handoff) <= NRD_TPM_SP_HANDOFF_SIZE,
  #define RDV3_TPM_SP_LP_UUID						\
  	{ 0x4e219e6b, 0x65cf46a0, 0xb3d2e600, 0xf8ec1daa }
  
@@ -98,7 +98,7 @@ index ad4fdbdda..d5beea3e5 100644
  
  static uintptr_t crb_s(uintptr_t offset)
  {
-@@ -197,6 +212,7 @@ void rdv3_tpm_sp_setup(const uint8_t *eps, size_t eps_size, bool rse_comms_ok)
+@@ -198,6 +213,7 @@ void rdv3_tpm_sp_setup(const uint8_t *eps, size_t eps_size, bool rse_comms_ok)
  	uint32_t flags = 0U;
  	const char *source;
  
@@ -106,7 +106,7 @@ index ad4fdbdda..d5beea3e5 100644
  	mmio_clear(NRD_TPM_SP_HANDOFF_BASE, NRD_TPM_SP_HANDOFF_SIZE);
  
  	if (rndr_present()) {
-@@ -243,6 +259,46 @@ void rdv3_tpm_sp_setup(const uint8_t *eps, size_t eps_size, bool rse_comms_ok)
+@@ -244,6 +260,46 @@ void rdv3_tpm_sp_setup(const uint8_t *eps, size_t eps_size, bool rse_comms_ok)
  
  static bool tpm_sp_ready;
  
@@ -153,7 +153,7 @@ index ad4fdbdda..d5beea3e5 100644
  static int32_t rdv3_tpm_sp_lp_init(void)
  {
  	uint32_t flags;
-@@ -266,6 +322,17 @@ static int32_t rdv3_tpm_sp_lp_init(void)
+@@ -267,6 +323,17 @@ static int32_t rdv3_tpm_sp_lp_init(void)
  	tpm_sp_ready = true;
  	INFO("TPM SP: ready, locality 4 for SPMD LP 0x%x\n", RDV3_TPM_SP_LP_ID);
  

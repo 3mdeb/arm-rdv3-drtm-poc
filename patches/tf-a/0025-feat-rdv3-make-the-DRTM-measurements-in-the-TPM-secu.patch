@@ -1,4 +1,4 @@
-From 1a46bedba050110ee13e8fdf6c0b95e947fb9a1a Mon Sep 17 00:00:00 2001
+From b133df0c978a65384fc08486ce3c8ba3bce252ea Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 16 Dec 2026 11:07:09 +0100
 Subject: [PATCH 25/34] feat(rdv3): make the DRTM measurements in the TPM

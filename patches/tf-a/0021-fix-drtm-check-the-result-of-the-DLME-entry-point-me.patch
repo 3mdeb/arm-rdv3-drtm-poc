@@ -1,4 +1,4 @@
-From ac972c865838a23b3895a7c571b48e3aa84537db Mon Sep 17 00:00:00 2001
+From f4c186d7bce5fcb90a910f839e419f0e6ada6a66 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Iwanicki?= <michal.iwanicki@3mdeb.com>
 Date: Wed, 28 Oct 2026 15:14:43 +0100
 Subject: [PATCH 21/34] fix(drtm): check the result of the DLME entry point

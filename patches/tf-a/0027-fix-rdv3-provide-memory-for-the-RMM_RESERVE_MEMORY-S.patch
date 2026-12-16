@@ -1,4 +1,4 @@
-From af8bb83bc796e9249b6d75406a35cfb80bc0111f Mon Sep 17 00:00:00 2001
+From c0426485e9186255f0e273497daaa5998dbcb37e Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 2 Dec 2026 13:11:38 +0100
 Subject: [PATCH 27/34] fix(rdv3): provide memory for the RMM_RESERVE_MEMORY

@@ -1,4 +1,4 @@
-From 1c43b5a4adead8220993ba7b7c2baa0801497275 Mon Sep 17 00:00:00 2001
+From 168fac4819ac1591af0c73d933aa5164db7df2c3 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 2 Dec 2026 16:55:32 +0100
 Subject: [PATCH 30/34] feat(drtm): print the Event Log on the console

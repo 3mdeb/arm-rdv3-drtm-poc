@@ -1,4 +1,4 @@
-From fc69605d48d9b434ee9ba11207bb9ac454ed6cea Mon Sep 17 00:00:00 2001
+From b65bf8f88cada6afe2209a47e309d6b5003616fd Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 2 Dec 2026 17:13:20 +0100
 Subject: [PATCH 31/34] fix(rdv3): retry a pending RSE token request with its

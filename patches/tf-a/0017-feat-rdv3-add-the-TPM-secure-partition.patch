@@ -1,4 +1,4 @@
-From 627b107962b6519ef23fe1bd1312ad0eac1398a0 Mon Sep 17 00:00:00 2001
+From 4c3814e57458af71803cce167a66a72ff130b5d9 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 16 Dec 2026 11:04:22 +0100
 Subject: [PATCH 17/34] feat(rdv3): add the TPM secure partition
@@ -42,7 +42,7 @@ Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
 ---
  .../common/include/nrd3/nrd_css_fw_def3.h     |  30 ++
  .../common/include/nrd3/nrd_pas_def3.h        |  30 ++
- .../common/include/nrd3/nrd_plat_arm_def3.h   |  69 +++-
+ .../common/include/nrd3/nrd_plat_arm_def3.h   |  69 ++-
  plat/arm/board/neoverse_rd/common/nrd_plat3.c |   9 +
  .../rdv3/fdts/rdv3_spmc_sp_manifest.dts       |  41 +-
  .../platform/rdv3/fdts/rdv3_tb_fw_config.dts  |   7 +
@@ -50,8 +50,8 @@ Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
  .../neoverse_rd/platform/rdv3/platform.mk     |  32 ++
  .../platform/rdv3/rdv3_bl2_setup.c            |   8 +
  .../platform/rdv3/rdv3_bl31_setup.c           |  15 +-
- .../neoverse_rd/platform/rdv3/rdv3_tpm_sp.c   | 391 ++++++++++++++++++
- 11 files changed, 709 insertions(+), 7 deletions(-)
+ .../neoverse_rd/platform/rdv3/rdv3_tpm_sp.c   | 412 ++++++++++++++++++
+ 11 files changed, 730 insertions(+), 7 deletions(-)
  create mode 100644 plat/arm/board/neoverse_rd/platform/rdv3/include/rdv3_tpm_sp.h
  create mode 100644 plat/arm/board/neoverse_rd/platform/rdv3/rdv3_tpm_sp.c
 
@@ -560,10 +560,10 @@ index 00a6b0f8b..733ad1beb 100644
  #if RESET_TO_BL31
 diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_tpm_sp.c b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_tpm_sp.c
 new file mode 100644
-index 000000000..ad4fdbdda
+index 000000000..ea7cb4515
 --- /dev/null
 +++ b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_tpm_sp.c
-@@ -0,0 +1,391 @@
+@@ -0,0 +1,412 @@
 +/*
 + * Copyright (c) 2026, 3mdeb. All rights reserved.
 + *
@@ -591,6 +591,7 @@ index 000000000..ad4fdbdda
 +#include <arch.h>
 +#include <arch_helpers.h>
 +#include <common/debug.h>
++#include <common/runtime_svc.h>
 +#include <lib/el3_runtime/context_mgmt.h>
 +#include <lib/mmio.h>
 +#include <lib/spinlock.h>
@@ -954,6 +955,26 @@ index 000000000..ad4fdbdda
 +	spin_unlock(&tpm_sp_lock);
 +
 +	return rc;
++}
++
++/*
++ * With ENABLE_SPMD_LP, the Arm SiP handler passes the SiP calls it does not
++ * know to this hook. The FVP forwards them to a partition as direct requests
++ * of the logical partition; RD-V3 must not: the TPM SP gives that sender
++ * locality 4, so the Normal world would get it too. Same answer as without
++ * a logical partition.
++ */
++uintptr_t plat_spmd_logical_sp_smc_handler(unsigned int smc_fid,
++					   u_register_t x1,
++					   u_register_t x2,
++					   u_register_t x3,
++					   u_register_t x4,
++					   void *cookie,
++					   void *handle,
++					   u_register_t flags)
++{
++	WARN("Unimplemented ARM SiP Service Call: 0x%x\n", smc_fid);
++	SMC_RET1(handle, SMC_UNK);
 +}
 -- 
 2.55.0

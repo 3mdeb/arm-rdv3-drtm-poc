@@ -1,4 +1,4 @@
-From 55a43681796f333a2c8b709a8d02de408cbd46b9 Mon Sep 17 00:00:00 2001
+From e1a087add0d9c1c92819a144406fc173c8d641fd Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Tue, 1 Dec 2026 17:07:00 +0100
 Subject: [PATCH 26/34] fix(rdv3): enable FIRME attestation with RMM

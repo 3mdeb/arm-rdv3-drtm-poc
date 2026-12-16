@@ -1,4 +1,4 @@
-From 7cddf3233b16110af251b45219a445c275844ceb Mon Sep 17 00:00:00 2001
+From 6c0e5f28931f128c0ea2e5b8c996a545f1907ba9 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Iwanicki?= <michal.iwanicki@3mdeb.com>
 Date: Wed, 28 Oct 2026 15:16:32 +0100
 Subject: [PATCH 24/34] feat(drtm): add a platform hook to cap the unused PCR
