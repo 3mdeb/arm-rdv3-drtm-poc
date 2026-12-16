@@ -1,4 +1,4 @@
-From a14fb0dfd2da53ce45c831f721a39eafe8a62c46 Mon Sep 17 00:00:00 2001
+From 860bd785d27d60770fb8c6a73bb54f9fe6e5d116 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 16 Dec 2026 11:22:22 +0100
 Subject: [PATCH 34/34] feat(rdv3): measure the SPMC and the TPM SP into the
