@@ -1,4 +1,4 @@
-From ff97d06d679125a91a51813d2d6b641bcaedf3a5 Mon Sep 17 00:00:00 2001
+From 63975cb8c61d7f583960a319b14f2267e7c59ed7 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 2 Dec 2026 12:21:06 +0100
 Subject: [PATCH 3/5] rdv3: build with upstream TF-A and TF-RMM

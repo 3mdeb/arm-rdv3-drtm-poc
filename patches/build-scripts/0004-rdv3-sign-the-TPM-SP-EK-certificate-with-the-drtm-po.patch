@@ -1,4 +1,4 @@
-From f3d9a94c24edca52f1ad34f63809eb3eca2426c2 Mon Sep 17 00:00:00 2001
+From 67f2891336c051d5326e15e878ad693f0b0b6b58 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 16 Dec 2026 11:12:29 +0100
 Subject: [PATCH 4/5] rdv3: sign the TPM SP EK certificate with the drtm-poc
