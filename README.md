@@ -313,11 +313,13 @@ TPM regions out of its `ns-memory` ranges.
 | 0004  | ms-tpm-20-ref: a platform Endorsement Primary Seed (`_plat__GetEPS()`, patch applied to the fetched ms-tpm-20-ref) |
 | 0005  | the `rdv3-sp` deployment: handoff from BL31 (EPS, entropy, EK/AK digests), volatile NV, deferred `TPM2_Startup`, EK certificate and firmware AK provisioning, signed by the test CA (`CFG_FTPM_EK_CA_KEY/CERT`) |
 | 0006  | `elf_segments_to_manifest.py`: accept pyelftools 0.31 or later (upstream TF-RMM needs 0.32 or later in the same container) |
+| 0007  | SP environment: `CFG_SP_SET_RW_PERM`, the SP sets its data read-write with `FFA_MEM_PERM_SET` on entry (Hafnium maps an S-EL0 SP read-only executable) |
+| 0008  | `rdv3-sp`: boot under Hafnium: no image memory regions in the manifest (Hafnium refuses regions within the load range), `entrypoint-offset` 0x2000 (sptool `--img-offset`), the manifest as boot information in X0 |
 
 ### Sources
 
 ```sh
-trusted-services  upstream c9865ee36a2f0e4a48f01cee731a36b2bf8c2216 + patches/trusted-services/ (6 patches)
+trusted-services  upstream c9865ee36a2f0e4a48f01cee731a36b2bf8c2216 + patches/trusted-services/ (8 patches)
   fetches         ms-tpm-20-ref e9fc7b89d865536c46deb63f9c7d0121a3ded49c, Mbed TLS 3.6.5
 tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (34 patches)
 rmm               upstream 2daea41fca407d18a9e56e8e64482c1912972504 (no patches)

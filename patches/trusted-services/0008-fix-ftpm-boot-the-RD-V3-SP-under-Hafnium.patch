@@ -1,0 +1,103 @@
+From 4c840cb8d23d805902e1f6a0679d621f0335747f Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 16 Dec 2026 13:34:56 +0100
+Subject: [PATCH 8/8] fix(ftpm): boot the RD-V3 SP under Hafnium
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Hafnium panicked while parsing the SP manifest ("Memory region overlaps
+with one already allocated"): the exported memory regions of the image
+lie within the load range of the SP, which Hafnium records separately.
+
+- Drop the exported memory regions and set CFG_SP_SET_RW_PERM.
+- Add entrypoint-offset: Hafnium enters the SP at the load address plus
+  this offset, and the image follows the package header and the manifest
+  (sptool --img-offset 0x2000 in the build scripts).
+- Pass the manifest as boot information in X0, where the SP reads its
+  device regions from.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ deployments/ftpm/config/rdv3-sp/CMakeLists.txt  |  9 +++++----
+ .../ftpm/config/rdv3-sp/rdv3_ftpm.dts.in        | 17 +++++++++++++----
+ 2 files changed, 18 insertions(+), 8 deletions(-)
+
+diff --git a/deployments/ftpm/config/rdv3-sp/CMakeLists.txt b/deployments/ftpm/config/rdv3-sp/CMakeLists.txt
+index f60263df..1d845198 100644
+--- a/deployments/ftpm/config/rdv3-sp/CMakeLists.txt
++++ b/deployments/ftpm/config/rdv3-sp/CMakeLists.txt
+@@ -42,6 +42,9 @@ set(TRACE_LEVEL "TRACE_LEVEL_INFO" CACHE STRING "Trace level")
+ 
+ # Load address of the SP package (Secure PAS, NRD_TPM_SP_BASE)
+ set(TPM_SP_LOAD_ADDRESS "0xF6C00000" CACHE STRING "Load address of the SP")
++# Offset of the image in the SP package: must match sptool --img-offset of
++# the build scripts (build-target-bins.sh)
++set(SP_IMAGE_OFFSET "0x2000" CACHE STRING "Offset of the image in the SP package")
+ # CRB of localities 0-3, shared with the normal world (NRD_TPM_SP_CRB_NS_BASE)
+ set(TPM_CRB_NS_ADDRESS "0xF7400000" CACHE STRING "Address of non-secure TPM CRB")
+ set(TPM_CRB_NS_PAGE_COUNT "4" CACHE STRING "Size of non-secure TPM CRB in 4k pages")
+@@ -73,6 +76,8 @@ set(CFG_FTPM_VOLATILE_NV ON CACHE BOOL "Keep the TPM NV in RAM only")
+ # logical partition of BL31 (SPMD_LP_ID_START, RDV3_TPM_SP_LP_ID)
+ set(CFG_FTPM_MAX_LOCALITY "0" CACHE STRING "Highest TPM locality of the normal world")
+ set(CFG_FTPM_DRTM_ENDPOINT_ID "0xffc0" CACHE STRING "FF-A ID of the D-CRTM endpoint")
++# Hafnium maps the S-EL0 SP read-only executable: set the data read-write
++set(CFG_SP_SET_RW_PERM ON CACHE BOOL "Set the SP data read-write with FFA_MEM_PERM_SET on entry")
+ 
+ #-------------------------------------------------------------------------------
+ #  Set target platform to provide drivers needed by the deployment
+@@ -109,9 +114,6 @@ endif()
+ compiler_generate_binary_output(TARGET ftpm NAME "${SP_BIN_UUID_CANON}.bin" SP_BINARY)
+ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/${SP_BIN_UUID_CANON}.bin DESTINATION ${TS_ENV}/bin)
+ 
+-include(${TS_ROOT}/tools/cmake/common/ExportMemoryRegionsToManifest.cmake REQUIRED)
+-export_memory_regions_to_manifest(TARGET ftpm NAME "${SP_BIN_UUID_CANON}_memory_regions.dtsi" RES EXPORT_MEMORY_REGIONS_DTSI)
+-
+ #-------------------------------------------------------------------------------
+ #  Deployment specific install options
+ #
+@@ -131,6 +133,5 @@ export_sp(
+ 	SP_BOOT_ORDER ${SP_BOOT_ORDER}
+ 	SP_NAME ${SP_NAME}
+ 	DTS_IN ${CMAKE_CURRENT_LIST_DIR}/rdv3_${SP_NAME}.dts.in
+-	DTS_MEM_REGIONS ${SP_BIN_UUID_CANON}_memory_regions.dtsi
+ 	JSON_IN ${TS_ROOT}/environments/sp/sp_pkg.json.in
+ )
+diff --git a/deployments/ftpm/config/rdv3-sp/rdv3_ftpm.dts.in b/deployments/ftpm/config/rdv3-sp/rdv3_ftpm.dts.in
+index ed086d11..82b6aa71 100644
+--- a/deployments/ftpm/config/rdv3-sp/rdv3_ftpm.dts.in
++++ b/deployments/ftpm/config/rdv3-sp/rdv3_ftpm.dts.in
+@@ -16,17 +16,26 @@
+ 	exception-level = <1>; /* S-EL0 */
+ 	execution-state = <0>; /* AArch64 */
+ 	load-address = <@SP_LOAD_ADDR_HI@ @SP_LOAD_ADDR_LO@>;
++	/* The image follows the package header and this manifest (sptool --img-offset) */
++	entrypoint-offset = <@SP_IMAGE_OFFSET@>;
+ 	xlat-granule = <0>; /* 4KiB */
+ 	boot-order = <@EXPORT_SP_BOOT_ORDER@>;
+ 	messaging-method = <3>; /* Direct messaging only */
+ 	ns-interrupts-action = <2>; /* Non-secure interrupts are signaled */
++	gp-register-num = <0>; /* Boot information address in X0 */
+ 
+-	memory-regions {
+-		compatible = "arm,ffa-manifest-memory-regions";
+-
+-		#include "@EXPORT_DTS_MEM_REGIONS@"
++	/* The SP reads its device regions from this manifest */
++	boot-info {
++		compatible = "arm,ffa-manifest-boot-info";
++		ffa_manifest;
+ 	};
+ 
++	/*
++	 * No memory regions for the image: Hafnium refuses regions within the
++	 * load range of the SP and maps that range read-only executable. The
++	 * SP sets its data read-write on entry (CFG_SP_SET_RW_PERM).
++	 */
++
+ 	device-regions {
+ 		compatible = "arm,ffa-manifest-device-regions";
+ 
+-- 
+2.55.0
+

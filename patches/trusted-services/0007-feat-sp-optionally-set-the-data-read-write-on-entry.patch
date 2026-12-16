@@ -1,0 +1,125 @@
+From 5a54c2ce400c4970643bc86bbd283c76d6ba9535 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 16 Dec 2026 13:34:56 +0100
+Subject: [PATCH 7/8] feat(sp): optionally set the data read-write on entry
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Hafnium maps the whole load range of an S-EL0 partition read-only
+executable and refuses memory regions within that range, so the
+load-address-relative regions exported from the ELF cannot describe the
+data of the SP. Like the Hafnium S-EL0 test partitions, the SP then
+has to change the permissions itself with FFA_MEM_PERM_SET before the
+relocation and the BSS clearing write to it.
+
+Add CFG_SP_SET_RW_PERM (off by default). When on, __sp_entry makes
+everything from the new __rw_start linker symbol up to the end of the
+stack read-write and non-executable, keeping the boot arguments in
+X0-X3.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ environments/sp/component.cmake |  5 ++++
+ environments/sp/entry.S         | 50 +++++++++++++++++++++++++++++++++
+ environments/sp/sp.ld.S         |  1 +
+ 3 files changed, 56 insertions(+)
+
+diff --git a/environments/sp/component.cmake b/environments/sp/component.cmake
+index ee5ed733..88979444 100644
+--- a/environments/sp/component.cmake
++++ b/environments/sp/component.cmake
+@@ -30,7 +30,12 @@ target_sources(${TGT} PRIVATE
+ # variable in the deployment specific file before including this file.
+ set(TRACE_LEVEL "TRACE_LEVEL_ERROR" CACHE STRING "Trace level")
+ 
++# Set the data of the SP read-write through FFA_MEM_PERM_SET on entry, for an
++# SPMC that maps the whole S-EL0 SP image read-only executable.
++set(CFG_SP_SET_RW_PERM OFF CACHE BOOL "Set the SP data read-write with FFA_MEM_PERM_SET on entry")
++
+ target_compile_definitions(${TGT} PRIVATE
++	CFG_SP_SET_RW_PERM=$<BOOL:${CFG_SP_SET_RW_PERM}>
+ 	TRACE_LEVEL=${TRACE_LEVEL}
+ 	TRACE_PREFIX="${TRACE_PREFIX}"
+ 	SP_HEAP_SIZE=${SP_HEAP_SIZE}
+diff --git a/environments/sp/entry.S b/environments/sp/entry.S
+index ab6c0af9..5f53e8a4 100644
+--- a/environments/sp/entry.S
++++ b/environments/sp/entry.S
+@@ -7,11 +7,61 @@
+ 
+ #define	R_AARCH64_RELATIVE	1027
+ 
++#if CFG_SP_SET_RW_PERM
++#define FFA_PAGE_SHIFT		12
++#define FFA_PAGE_SIZE		(1 << FFA_PAGE_SHIFT)
++#define FFA_MEM_PERM_SET_32	0x84000089
++#define FFA_SUCCESS_32		0x84000061
++/* Data access read-write, instruction access not executable */
++#define FFA_MEM_PERM_RW_NX	0x5
++#endif
++
+ /**
+  * The following code is responsible for setting the initial value of the stack
+  * pointer and doing relocation on SP boot.
+  */
+ FUNC __sp_entry, :
++#if CFG_SP_SET_RW_PERM
++	/*
++	 * An SPMC that maps the whole S-EL0 SP image as read-only executable
++	 * (e.g. Hafnium, when the manifest has no memory regions for the image)
++	 * expects the SP to change the permissions of its own data. Make
++	 * everything from __rw_start (.dynamic, .got, .data, .bss and the
++	 * stack) read-write and non-executable before the first write to it.
++	 * X19-X22 keep the boot arguments, as the call clobbers X0-X7.
++	 */
++	mov	x19, x0
++	mov	x20, x1
++	mov	x21, x2
++	mov	x22, x3
++
++	/* X1 = base address, X2 = page count */
++	adrp	x1, __rw_start
++	adrp	x2, __stack_end
++	add	x2, x2, :lo12:__stack_end
++	add	x2, x2, #(FFA_PAGE_SIZE - 1)
++	and	x2, x2, #~(FFA_PAGE_SIZE - 1)
++	sub	x2, x2, x1
++	lsr	x2, x2, #FFA_PAGE_SHIFT
++	cbz	x2, 3f
++
++	mov	w0, #(FFA_MEM_PERM_SET_32 & 0xffff)
++	movk	w0, #(FFA_MEM_PERM_SET_32 >> 16), lsl #16
++	mov	w3, #FFA_MEM_PERM_RW_NX
++	svc	#0
++
++	mov	w9, #(FFA_SUCCESS_32 & 0xffff)
++	movk	w9, #(FFA_SUCCESS_32 >> 16), lsl #16
++	cmp	w0, w9
++	/* Nothing can be written yet, not even a trace: stop here */
++	b.ne	.
++
++3:	mov	x0, x19
++	mov	x1, x20
++	mov	x2, x21
++	mov	x3, x22
++#endif
++
+ 	/* Use __stack_end linker symbol to set the load relative stack address. */
+ 	adrp	x4, __stack_end
+ 	add	x4, x4, :lo12:__stack_end
+diff --git a/environments/sp/sp.ld.S b/environments/sp/sp.ld.S
+index dee5bc88..f3fec35c 100644
+--- a/environments/sp/sp.ld.S
++++ b/environments/sp/sp.ld.S
+@@ -85,6 +85,7 @@ SECTIONS {
+ 
+ 	/* Page align to allow dropping execute bit for RW data */
+ 	. = ALIGN(4096);
++	__rw_start = .;
+ 
+ 	.dynamic : { *(.dynamic) }
+ 	.tdata : { *(.tdata .tdata.* .gnu.linkonce.td.*) }
+-- 
+2.55.0
+
