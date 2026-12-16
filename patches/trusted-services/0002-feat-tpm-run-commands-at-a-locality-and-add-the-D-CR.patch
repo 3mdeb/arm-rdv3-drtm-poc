@@ -1,0 +1,217 @@
+From 5d9486252403dce6df945722ca02b2b1e2b4fd12 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 16 Dec 2026 10:51:40 +0100
+Subject: [PATCH 2/6] feat(tpm): run commands at a locality and add the D-CRTM
+ hash sequence
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The ms_tpm backend ran every command at the locality the TPM was left
+at, so a command through the CRB of locality 3 ran at locality 0 and the
+locality checks of the TPM (PCR extend and reset attributes, policy
+locality) did not apply. ms_tpm_backend_execute_command() now takes the
+locality of the CRB and sets it before the command.
+
+ms_tpm_backend_drtm_hash() runs the locality 4 hash sequence of a
+dynamic launch: _TPM_Hash_Start, _TPM_Hash_Data and _TPM_Hash_End. After
+TPM2_Startup, _TPM_Hash_End resets PCR 17-22, increments the restart
+count and extends the digest of the data into PCR 17 of every allocated
+bank. Before TPM2_Startup the sequence would be an H-CRTM one, which
+extends PCR 0, so it is refused.
+
+ms_tpm_backend_init() is split into ms_tpm_backend_power_on() and
+ms_tpm_backend_startup(), and ms_tpm_backend_reset() signals _TPM_Init,
+so a deployment can use the TPM in its boot phase and still hand it over
+unstarted, for the normal world firmware to run TPM2_Startup and measure
+its boot.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ .../tpm/backend/ms_tpm/ms_tpm_backend.c       | 67 +++++++++++++++++--
+ .../tpm/backend/ms_tpm/ms_tpm_backend.h       | 43 ++++++++++--
+ 2 files changed, 102 insertions(+), 8 deletions(-)
+
+diff --git a/components/service/tpm/backend/ms_tpm/ms_tpm_backend.c b/components/service/tpm/backend/ms_tpm/ms_tpm_backend.c
+index 225956f8..7f6cc068 100644
+--- a/components/service/tpm/backend/ms_tpm/ms_tpm_backend.c
++++ b/components/service/tpm/backend/ms_tpm/ms_tpm_backend.c
+@@ -17,6 +17,7 @@
+ #include "_TPM_Hash_Data_fp.h"
+ #include "_TPM_Hash_End_fp.h"
+ #include "TpmFail_fp.h"
++#include "Power_fp.h"
+ 
+ #include <TpmProfile.h>
+ #include <GpMacros.h>
+@@ -162,6 +163,8 @@ static int ms_tpm_backend_extend_pcr(struct evl_event2_record *record)
+ 
+ 	uint32_t req_size = (uint32_t)((uintptr_t)p - (uintptr_t)&cmd);
+ 
++	_plat__LocalitySet(0);
++
+ 	store_u32_be((uint8_t *)&cmd, offsetof(TPM2_PCR_EXTEND_COMMAND, commandSize), req_size);
+ 	ExecuteCommand(req_size, (unsigned char *)&cmd, &out_size, &out_ptr);
+ 	return tpm_get_response_code(out_ptr);
+@@ -197,8 +200,8 @@ bool ms_tpm_backend_replay_eventlog(const uint8_t *log_buffer, const size_t log_
+ 	return false;
+ }
+ 
+-void ms_tpm_backend_execute_command(const uint8_t *req, size_t req_len, uint8_t **resp,
+-				    size_t *resp_len, size_t resp_max_size)
++void ms_tpm_backend_execute_command(uint8_t locality, const uint8_t *req, size_t req_len,
++				    uint8_t **resp, size_t *resp_len, size_t resp_max_size)
+ {
+ 	/* Set response buffer to same as request, discard const */
+ 	uint8_t *response_buf = (uint8_t *)req;
+@@ -206,15 +209,48 @@ void ms_tpm_backend_execute_command(const uint8_t *req, size_t req_len, uint8_t
+ 	/* ms_tpm expects the maximum response size as input in this variable */
+ 	uint32_t response_len = resp_max_size;
+ 
++	/* The command runs at the locality of the CRB it came through */
++	_plat__LocalitySet(locality);
++
+ 	ExecuteCommand(req_len, (uint8_t *)req, &response_len, &response_buf);
+ 
+ 	*resp = response_buf;
+ 	*resp_len = response_len;
+ }
+ 
+-bool ms_tpm_backend_init(void)
++bool ms_tpm_backend_drtm_hash(bool start, const uint8_t *data, size_t data_len, bool end)
++{
++	/*
++	 * The locality 4 hash sequence of a D-CRTM (TCG PC Client Platform TPM
++	 * Profile, 6.5.4.10): _TPM_Hash_Start, _TPM_Hash_Data, _TPM_Hash_End.
++	 * After TPM2_Startup, _TPM_Hash_End resets PCR 17-22, increments the
++	 * restart count and extends the digest of the data, in every bank,
++	 * into PCR 17. Before TPM2_Startup the sequence would be an H-CRTM
++	 * one, which extends PCR 0 instead: refuse it, the caller is a
++	 * dynamic launch.
++	 */
++	if (!TPMIsStarted())
++		return false;
++
++	if (data_len > UINT32_MAX)
++		return false;
++
++	_plat__LocalitySet(4);
++
++	if (start)
++		_TPM_Hash_Start();
++
++	if (data && data_len)
++		_TPM_Hash_Data((uint32_t)data_len, (unsigned char *)data);
++
++	if (end)
++		_TPM_Hash_End();
++
++	return true;
++}
++
++bool ms_tpm_backend_power_on(void)
+ {
+-	uint32_t tpm_result = 0;
+ 	int rc = 0;
+ 
+ 	_plat__SetNvAvail();
+@@ -240,6 +276,21 @@ bool ms_tpm_backend_init(void)
+ 	_TPM_Init();
+ 	IMSG("TPM init done");
+ 
++	return true;
++}
++
++void ms_tpm_backend_reset(void)
++{
++	/* Back to the state after power on: TPM2_Startup is needed again */
++	_TPM_Init();
++}
++
++bool ms_tpm_backend_startup(void)
++{
++	uint32_t tpm_result = 0;
++
++	_plat__LocalitySet(0);
++
+ 	tpm_result = tpm_startup();
+ 	if (tpm_result != 0) {
+ 		EMSG("TPM startup failed with error: 0x%x", tpm_result);
+@@ -250,3 +301,11 @@ bool ms_tpm_backend_init(void)
+ 
+ 	return true;
+ }
++
++bool ms_tpm_backend_init(void)
++{
++	if (!ms_tpm_backend_power_on())
++		return false;
++
++	return ms_tpm_backend_startup();
++}
+diff --git a/components/service/tpm/backend/ms_tpm/ms_tpm_backend.h b/components/service/tpm/backend/ms_tpm/ms_tpm_backend.h
+index 27af0de6..5d4d433d 100644
+--- a/components/service/tpm/backend/ms_tpm/ms_tpm_backend.h
++++ b/components/service/tpm/backend/ms_tpm/ms_tpm_backend.h
+@@ -17,19 +17,54 @@ extern "C" {
+ /**
+  * \brief Execute the command serialized to req, and return a response.
+  *
++ * \param[in]      locality		Locality of the command (0-4).
+  * \param[in]      req			Pointer to command buffer.
+  * \param[in]      req_len		Length of command buffer.
+  * \param[out]     resp			Pointer to response.
+  * \param[in/out]  resp_len		Length of response.
+  * \param[in/out]  resp_max_size	Size of response buffer.
+  */
+-void ms_tpm_backend_execute_command(const uint8_t *req, size_t req_len, uint8_t **resp,
+-				    size_t *resp_len, size_t resp_max_size);
++void ms_tpm_backend_execute_command(uint8_t locality, const uint8_t *req, size_t req_len,
++				    uint8_t **resp, size_t *resp_len, size_t resp_max_size);
+ 
+ /**
+- * \brief Initialize the backend.
++ * \brief Run the locality 4 hash sequence of a dynamic launch (D-CRTM).
+  *
+- * \return false on success and true on error
++ * Runs _TPM_Hash_Start if start is set, _TPM_Hash_Data with the data if any,
++ * and _TPM_Hash_End if end is set, in this order. _TPM_Hash_End resets the
++ * dynamic PCRs (17-22), increments the restart count and extends the digest
++ * of the hashed data into PCR 17 of every allocated bank.
++ *
++ * The caller must only use this for a locality 4 request of the D-CRTM.
++ *
++ * \return true on success, false if the TPM is not started (an H-CRTM
++ *	   sequence is not supported) or the data is too large.
++ */
++bool ms_tpm_backend_drtm_hash(bool start, const uint8_t *data, size_t data_len, bool end);
++
++/**
++ * \brief Manufacture and power on the TPM, without TPM2_Startup.
++ *
++ * \return true on success
++ */
++bool ms_tpm_backend_power_on(void);
++
++/**
++ * \brief Run TPM2_Startup(TPM_SU_CLEAR) at locality 0.
++ *
++ * \return true on success
++ */
++bool ms_tpm_backend_startup(void);
++
++/**
++ * \brief Signal _TPM_Init: the TPM waits for TPM2_Startup again.
++ */
++void ms_tpm_backend_reset(void);
++
++/**
++ * \brief Initialize the backend: power on and TPM2_Startup(TPM_SU_CLEAR).
++ *
++ * \return true on success
+  */
+ bool ms_tpm_backend_init(void);
+ 
+-- 
+2.55.0
+

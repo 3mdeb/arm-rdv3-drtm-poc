@@ -1,0 +1,2404 @@
+From 147f30248d2c9e07339465dc55e68f64f2ac3f09 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 16 Dec 2026 10:58:30 +0100
+Subject: [PATCH 5/6] feat(ftpm): add an RD-V3 deployment for the DRTM PoC
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Add the rdv3-sp configuration of the fTPM SP for the Arm Neoverse RD-V3
+FVP with TF-A and Hafnium, where it replaces the EL3 firmware TPM of the
+DRTM PoC. BL31 is the D-CRTM: an SPMD logical partition (0xffc0) makes
+the DRTM measurements at locality 4 through the secure CRB.
+
+The SP gets platform integration options, all off by default:
+
+- CFG_FTPM_HANDOFF: a handoff page from the EL3 firmware (tpm-handoff
+  device region) gives the Endorsement Primary Seed, derived from the
+  RSE hardware unique key on RD-V3 (MS_TPM_USE_PLATFORM_EPS), and an
+  entropy seed: the SP cannot reach a TRNG, nor read ID_AA64ISAR0_EL1 to
+  tell whether RNDR exists, so EL3 tells it. Mbed TLS takes RNDR if
+  present, else SHA-256 counter-mode blocks of the seed. The SP writes
+  the SHA-256 of the EK and AK public areas back for EL3 to measure into
+  the RSE platform token.
+- CFG_FTPM_VOLATILE_NV: no secure storage SP; the NV image of the TPM
+  lives in RAM and the TPM is manufactured on every boot.
+- CFG_FTPM_DEFER_STARTUP: only power on the TPM and leave TPM2_Startup
+  to EDK2, which measures the boot (TCG2) into it.
+- CFG_FTPM_EK_CA_KEY/CERT: create the ECC P-384 EK (template H-3), store
+  its certificate signed by a test CA built into the SP in NV index
+  0x01C00016, and make an AK (restricted ECDSA P-384) persistent at
+  0x81010100, as the EL3 fTPM of the PoC did (ported from TF-A).
+- CFG_FTPM_MAX_LOCALITY and CFG_FTPM_DRTM_ENDPOINT_ID: the locality
+  policy of the CRB provider; on RD-V3 the normal world gets locality 0
+  and only BL31 locality 4.
+
+The addresses (load address 0xF6C00000, NS CRB 0xF7400000, secure CRB
+0xF7404000, handoff 0xF7405000) match the TF-A RD-V3 NRD_TPM_SP layout.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ .../ftpm/config/rdv3-sp/CMakeLists.txt        |  136 ++
+ .../ftpm/config/rdv3-sp/rdv3_ftpm.dts.in      |   54 +
+ deployments/ftpm/env/commonsp/ftpm_ek.c       | 1118 +++++++++++++++++
+ deployments/ftpm/env/commonsp/ftpm_ek.h       |   44 +
+ .../ftpm/env/commonsp/ftpm_ek_ca_gen.py       |  249 ++++
+ deployments/ftpm/env/commonsp/ftpm_handoff.c  |  211 ++++
+ deployments/ftpm/env/commonsp/ftpm_handoff.h  |   76 ++
+ deployments/ftpm/env/commonsp/ftpm_sp.c       |   98 ++
+ deployments/ftpm/env/commonsp/ftpm_sp.cmake   |   73 +-
+ .../ftpm/env/commonsp/ftpm_volatile_nv.c      |  115 ++
+ .../ftpm/env/commonsp/ftpm_volatile_nv.h      |   26 +
+ deployments/ftpm/infra/ms_tpm_backend.cmake   |   10 +-
+ 12 files changed, 2208 insertions(+), 2 deletions(-)
+ create mode 100644 deployments/ftpm/config/rdv3-sp/CMakeLists.txt
+ create mode 100644 deployments/ftpm/config/rdv3-sp/rdv3_ftpm.dts.in
+ create mode 100644 deployments/ftpm/env/commonsp/ftpm_ek.c
+ create mode 100644 deployments/ftpm/env/commonsp/ftpm_ek.h
+ create mode 100755 deployments/ftpm/env/commonsp/ftpm_ek_ca_gen.py
+ create mode 100644 deployments/ftpm/env/commonsp/ftpm_handoff.c
+ create mode 100644 deployments/ftpm/env/commonsp/ftpm_handoff.h
+ create mode 100644 deployments/ftpm/env/commonsp/ftpm_volatile_nv.c
+ create mode 100644 deployments/ftpm/env/commonsp/ftpm_volatile_nv.h
+
+diff --git a/deployments/ftpm/config/rdv3-sp/CMakeLists.txt b/deployments/ftpm/config/rdv3-sp/CMakeLists.txt
+new file mode 100644
+index 00000000..f60263df
+--- /dev/null
++++ b/deployments/ftpm/config/rdv3-sp/CMakeLists.txt
+@@ -0,0 +1,136 @@
++#-------------------------------------------------------------------------------
++# Copyright (c) 2024, Arm Limited and Contributors. All rights reserved.
++# Copyright (c) 2026, 3mdeb. All rights reserved.
++#
++# SPDX-License-Identifier: BSD-3-Clause
++#
++# fTPM SP for the Arm Neoverse RD-V3 FVP with TF-A and Hafnium (DRTM PoC).
++#
++# The TF-A RD-V3 platform (NRD_TPM_SP=1) reserves the memory, loads the SP and
++# is the D-CRTM: an SPMD logical partition of BL31 uses locality 4 for the
++# DRTM measurements. The addresses below must match TF-A (nrd_plat_arm_def3.h)
++# and the EDK2 ACPI TPM2 table.
++#-------------------------------------------------------------------------------
++cmake_minimum_required(VERSION 3.18 FATAL_ERROR)
++
++# No platform driver is needed: the entropy comes from the EL3 firmware.
++set(TS_PLATFORM "arm/fvp/fvp_base_revc-2xaemv8a" CACHE STRING "Target platform location.")
++
++if (NOT DEFINED CMAKE_BUILD_TYPE)
++	set(CMAKE_BUILD_TYPE "MinSizWithDebInfo" CACHE STRING "Build type.")
++endif()
++
++include(../../../deployment.cmake REQUIRED)
++
++include(${TS_ROOT}/environments/sp/env.cmake)
++project(trusted-services LANGUAGES C ASM)
++add_executable(ftpm)
++target_include_directories(ftpm PRIVATE "${TOP_LEVEL_INCLUDE_DIRS}")
++
++set(SP_NAME "ftpm")
++# The FF-A UUID of the TPM service (DEN0138), which the Linux tpm_crb_ffa
++# driver binds to
++set(SP_BIN_UUID_CANON "17b862a4-1806-4faf-86b3-089a58353861")
++set(SP_FFA_UUID_CANON "${SP_BIN_UUID_CANON}")
++set(SP_STACK_SIZE "64 * 1024" CACHE STRING "Stack size")
++set(SP_HEAP_SIZE "256 * 1024" CACHE STRING "Heap size")
++set(SP_BOOT_ORDER "10" CACHE STRING "Boot order of the SP")
++set(TRACE_PREFIX "FTPM" CACHE STRING "Trace prefix")
++# The PoC logs its boot (handoff, EK certificate, AK, localities) through
++# FFA_CONSOLE_LOG to the SPMC console
++set(TRACE_LEVEL "TRACE_LEVEL_INFO" CACHE STRING "Trace level")
++
++# Load address of the SP package (Secure PAS, NRD_TPM_SP_BASE)
++set(TPM_SP_LOAD_ADDRESS "0xF6C00000" CACHE STRING "Load address of the SP")
++# CRB of localities 0-3, shared with the normal world (NRD_TPM_SP_CRB_NS_BASE)
++set(TPM_CRB_NS_ADDRESS "0xF7400000" CACHE STRING "Address of non-secure TPM CRB")
++set(TPM_CRB_NS_PAGE_COUNT "4" CACHE STRING "Size of non-secure TPM CRB in 4k pages")
++# CRB of locality 4, shared with BL31 only (NRD_TPM_SP_CRB_S_BASE)
++set(TPM_CRB_S_ADDRESS "0xF7404000" CACHE STRING "Address of secure TPM CRB")
++set(TPM_CRB_S_PAGE_COUNT "1" CACHE STRING "Size of secure TPM CRB in 4k pages")
++# Handoff page from BL31 (NRD_TPM_SP_HANDOFF_BASE)
++set(TPM_HANDOFF_ADDRESS "0xF7405000" CACHE STRING "Address of the EL3 handoff page")
++
++# Convert to format used in the SP manifest DT
++uint64_split(VALUE ${TPM_SP_LOAD_ADDRESS} OUT_PREFIX SP_LOAD_ADDR)
++uint64_split(VALUE ${TPM_CRB_NS_ADDRESS} OUT_PREFIX CRB_NS_ADDR)
++uint64_split(VALUE ${TPM_CRB_S_ADDRESS} OUT_PREFIX CRB_S_ADDR)
++uint64_split(VALUE ${TPM_HANDOFF_ADDRESS} OUT_PREFIX HANDOFF_ADDR)
++
++#-------------------------------------------------------------------------------
++#  Platform integration (see ../../env/commonsp/ftpm_sp.cmake)
++#
++#-------------------------------------------------------------------------------
++# No event log to replay: TPM2_Startup and the boot measurements are EDK2's
++set(CFG_REPLAY_EVENT_LOG OFF CACHE BOOL "Replay TPM Event Log into PCR registers.")
++set(CFG_FTPM_DEFER_STARTUP ON CACHE BOOL "Leave TPM2_Startup to the normal world firmware")
++# EPS from the RSE HUK and entropy, through BL31
++set(CFG_FTPM_HANDOFF ON CACHE BOOL "Take the EPS and the entropy from the EL3 firmware")
++set(MS_TPM_USE_PLATFORM_EPS ON CACHE BOOL "Take the EPS from _plat__GetEPS()")
++# No secure storage SP on RD-V3: the TPM is manufactured on every boot
++set(CFG_FTPM_VOLATILE_NV ON CACHE BOOL "Keep the TPM NV in RAM only")
++# The normal world (EDK2, Linux) uses locality 0; locality 4 is the SPMD
++# logical partition of BL31 (SPMD_LP_ID_START, RDV3_TPM_SP_LP_ID)
++set(CFG_FTPM_MAX_LOCALITY "0" CACHE STRING "Highest TPM locality of the normal world")
++set(CFG_FTPM_DRTM_ENDPOINT_ID "0xffc0" CACHE STRING "FF-A ID of the D-CRTM endpoint")
++
++#-------------------------------------------------------------------------------
++#  Set target platform to provide drivers needed by the deployment
++#
++#-------------------------------------------------------------------------------
++add_platform(TARGET "ftpm")
++
++add_components(TARGET "ftpm"
++	BASE_DIR ${TS_ROOT}
++	COMPONENTS environments/sp
++)
++
++include(../../env/commonsp/ftpm_sp.cmake REQUIRED)
++include(../../ftpm.cmake REQUIRED)
++include(../../infra/ms_tpm_backend.cmake REQUIRED)
++
++#-------------------------------------------------------------------------------
++#  Deployment specific build options
++#
++#-------------------------------------------------------------------------------
++target_compile_definitions(ftpm PRIVATE
++	ARM64=1
++	TPM_CRB_NS_PA=${TPM_CRB_NS_ADDRESS}
++	TPM_CRB_S_PA=${TPM_CRB_S_ADDRESS}
++)
++
++if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
++	target_compile_options(ftpm PRIVATE
++		-std=c99
++	)
++
++endif()
++
++compiler_generate_binary_output(TARGET ftpm NAME "${SP_BIN_UUID_CANON}.bin" SP_BINARY)
++install(FILES ${CMAKE_CURRENT_BINARY_DIR}/${SP_BIN_UUID_CANON}.bin DESTINATION ${TS_ENV}/bin)
++
++include(${TS_ROOT}/tools/cmake/common/ExportMemoryRegionsToManifest.cmake REQUIRED)
++export_memory_regions_to_manifest(TARGET ftpm NAME "${SP_BIN_UUID_CANON}_memory_regions.dtsi" RES EXPORT_MEMORY_REGIONS_DTSI)
++
++#-------------------------------------------------------------------------------
++#  Deployment specific install options
++#
++#-------------------------------------------------------------------------------
++if (CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
++	set(CMAKE_INSTALL_PREFIX ${CMAKE_BINARY_DIR}/install CACHE PATH "location to install build output to." FORCE)
++endif()
++install(TARGETS ftpm
++	PUBLIC_HEADER DESTINATION ${TS_ENV}/include
++	RUNTIME DESTINATION ${TS_ENV}/bin
++)
++
++include(${TS_ROOT}/tools/cmake/common/ExportSp.cmake REQUIRED)
++export_sp(
++	SP_FFA_UUID_CANON ${SP_FFA_UUID_CANON}
++	SP_BIN_UUID_CANON ${SP_BIN_UUID_CANON}
++	SP_BOOT_ORDER ${SP_BOOT_ORDER}
++	SP_NAME ${SP_NAME}
++	DTS_IN ${CMAKE_CURRENT_LIST_DIR}/rdv3_${SP_NAME}.dts.in
++	DTS_MEM_REGIONS ${SP_BIN_UUID_CANON}_memory_regions.dtsi
++	JSON_IN ${TS_ROOT}/environments/sp/sp_pkg.json.in
++)
+diff --git a/deployments/ftpm/config/rdv3-sp/rdv3_ftpm.dts.in b/deployments/ftpm/config/rdv3-sp/rdv3_ftpm.dts.in
+new file mode 100644
+index 00000000..ed086d11
+--- /dev/null
++++ b/deployments/ftpm/config/rdv3-sp/rdv3_ftpm.dts.in
+@@ -0,0 +1,54 @@
++/*
++ * Copyright (c) 2024, Arm Limited and Contributors. All rights reserved.
++ * Copyright (c) 2026, 3mdeb. All rights reserved.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++@DTS_TAG@
++
++@DTS_NODE@ {
++	compatible = "arm,ffa-manifest-1.0";
++	ffa-version = <@CFG_FFA_VERSION@>; /* 31:16 - Major, 15:0 - Minor */
++	uuid = <@EXPORT_SP_UUID_DT@>;
++	description = "fTPM SP";
++	execution-ctx-count = <1>;
++	exception-level = <1>; /* S-EL0 */
++	execution-state = <0>; /* AArch64 */
++	load-address = <@SP_LOAD_ADDR_HI@ @SP_LOAD_ADDR_LO@>;
++	xlat-granule = <0>; /* 4KiB */
++	boot-order = <@EXPORT_SP_BOOT_ORDER@>;
++	messaging-method = <3>; /* Direct messaging only */
++	ns-interrupts-action = <2>; /* Non-secure interrupts are signaled */
++
++	memory-regions {
++		compatible = "arm,ffa-manifest-memory-regions";
++
++		#include "@EXPORT_DTS_MEM_REGIONS@"
++	};
++
++	device-regions {
++		compatible = "arm,ffa-manifest-device-regions";
++
++		/* CRBs of localities 0-3, shared with the normal world */
++		tpm-crb-ns {
++			base-address = <@CRB_NS_ADDR_HI@ @CRB_NS_ADDR_LO@>;
++			pages-count = <@TPM_CRB_NS_PAGE_COUNT@>;
++			attributes = <0xb>; /* ns access-read-write */
++		};
++
++		/* CRB of locality 4, shared with the D-CRTM in BL31 */
++		tpm-crb-s {
++			base-address = <@CRB_S_ADDR_HI@ @CRB_S_ADDR_LO@>;
++			pages-count = <@TPM_CRB_S_PAGE_COUNT@>;
++			attributes = <0x3>; /* read-write */
++		};
++
++		/* EPS, entropy and the EK/AK digests, shared with BL31 */
++		tpm-handoff {
++			base-address = <@HANDOFF_ADDR_HI@ @HANDOFF_ADDR_LO@>;
++			pages-count = <1>;
++			attributes = <0x3>; /* read-write */
++		};
++	};
++};
+diff --git a/deployments/ftpm/env/commonsp/ftpm_ek.c b/deployments/ftpm/env/commonsp/ftpm_ek.c
+new file mode 100644
+index 00000000..29160643
+--- /dev/null
++++ b/deployments/ftpm/env/commonsp/ftpm_ek.c
+@@ -0,0 +1,1118 @@
++// SPDX-License-Identifier: BSD-3-Clause
++/*
++ * Copyright (c) 2026, 3mdeb. All rights reserved.
++ *
++ * EK certificate and attestation key provisioning for the fTPM SP (PoC).
++ *
++ * The TPM state is volatile, so the TPM is manufactured on every boot. Its EK
++ * is the same on every boot if the platform gives the Endorsement Primary
++ * Seed (MS_TPM_USE_PLATFORM_EPS), else new on every boot, and so is its
++ * certificate. During the boot phase of the SP, after TPM_Manufacture() and
++ * before the TPM is offered to the normal world, this code:
++ *
++ *  - starts the TPM (TPM2_Startup(CLEAR)),
++ *  - creates the ECC NIST P-384 EK from the TCG EK Credential Profile
++ *    template H-3 (the template tpm2_createek -G ecc384 uses),
++ *  - builds an X.509 EK certificate for it and signs it (ECDSA with SHA-384)
++ *    with a CA key built into the SP. The key is loaded into the TPM with
++ *    TPM2_LoadExternal (NULL hierarchy) and the TPM signs the certificate,
++ *  - stores the certificate in the TCG NV index for the high range ECC
++ *    NIST P-384 EK certificate (0x01C00016), defined by the platform
++ *    hierarchy and write locked,
++ *  - creates an attestation key (AK), a restricted ECDSA P-384 signing key,
++ *    as a primary of the endorsement hierarchy and makes it persistent at
++ *    FTPM_AK_HANDLE (an owner persistent handle),
++ *  - shuts the TPM down (TPM2_Shutdown(CLEAR)).
++ *
++ * The caller then signals _TPM_Init() again, so the normal world firmware
++ * still sees an unstarted TPM. The OS recreates the same EK with the H-3
++ * template, reads the certificate from NV, and uses it to establish trust in
++ * an attestation key (TPM2_MakeCredential/TPM2_ActivateCredential), or quotes
++ * with the AK at FTPM_AK_HANDLE. The SHA-256 of the EK and AK public areas
++ * are kept for the EL3 firmware to measure into its root of trust
++ * (ftpm_ek_public_sha256(), ftpm_ak_public_sha256()): a verifier then trusts
++ * the AK from the platform token alone, with no credential activation round
++ * trip, which a background-check verifier such as Veraison cannot make.
++ *
++ * The CA private key is in the SP image: this is only suitable for a proof
++ * of concept with a test CA.
++ *
++ * The TPM commands are marshalled by hand, so no TPM headers are needed here.
++ */
++
++#include <mbedtls/sha256.h>
++#include <mbedtls/sha512.h>
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++#include "ftpm_ek.h"
++#include "ftpm_ek_ca.h"
++#include "service/tpm/backend/ms_tpm/ms_tpm_backend.h"
++#include "trace.h"
++
++/* SHA-256 of the TPMT_PUBLIC of the EK and the AK, for the platform to measure */
++static uint8_t ek_public_sha256[32];
++static bool ek_public_valid;
++static uint8_t ak_public_sha256[32];
++static bool ak_public_valid;
++
++/* TPM 2.0 constants (TPM 2.0 Library Part 2) */
++#define TPM_ST_NO_SESSIONS		0x8001U
++#define TPM_ST_SESSIONS			0x8002U
++#define TPM_ST_HASHCHECK		0x8024U
++#define TPM_CC_EVICT_CONTROL		0x0120U
++#define TPM_CC_NV_DEFINE_SPACE		0x012AU
++#define TPM_CC_CREATE_PRIMARY		0x0131U
++#define TPM_CC_NV_WRITE			0x0137U
++#define TPM_CC_NV_WRITE_LOCK		0x0138U
++#define TPM_CC_STARTUP			0x0144U
++#define TPM_CC_SHUTDOWN			0x0145U
++#define TPM_CC_SIGN			0x015DU
++#define TPM_CC_FLUSH_CONTEXT		0x0165U
++#define TPM_CC_LOAD_EXTERNAL		0x0167U
++#define TPM_CC_GET_CAPABILITY		0x017AU
++#define TPM_CAP_TPM_PROPERTIES		0x00000006U
++#define TPM_PT_MANUFACTURER		0x00000105U
++#define TPM_PT_VENDOR_STRING_1		0x00000106U
++#define TPM_PT_VENDOR_STRING_2		0x00000107U
++#define TPM_PT_FIRMWARE_VERSION_1	0x0000010BU
++#define TPM_SU_CLEAR			0x0000U
++#define TPM_RH_OWNER			0x40000001U
++#define TPM_RH_ENDORSEMENT		0x4000000BU
++#define TPM_RH_PLATFORM			0x4000000CU
++#define TPM_RH_NULL			0x40000007U
++#define TPM_RS_PW			0x40000009U
++#define TPM_ALG_ECC			0x0023U
++#define TPM_ALG_SHA256			0x000BU
++#define TPM_ALG_SHA384			0x000CU
++#define TPM_ALG_AES			0x0006U
++#define TPM_ALG_CFB			0x0043U
++#define TPM_ALG_NULL			0x0010U
++#define TPM_ALG_ECDSA			0x0018U
++#define TPM_ECC_NIST_P384		0x0004U
++#define TPM_RC_SUCCESS			0x000U
++
++/* TPMA_OBJECT */
++#define TPMA_OBJECT_FIXEDTPM		0x00000002U
++#define TPMA_OBJECT_FIXEDPARENT		0x00000010U
++#define TPMA_OBJECT_SENSITIVEDATAORIGIN	0x00000020U
++#define TPMA_OBJECT_USERWITHAUTH	0x00000040U
++#define TPMA_OBJECT_ADMINWITHPOLICY	0x00000080U
++#define TPMA_OBJECT_NODA		0x00000400U
++#define TPMA_OBJECT_RESTRICTED		0x00010000U
++#define TPMA_OBJECT_DECRYPT		0x00020000U
++#define TPMA_OBJECT_SIGN		0x00040000U
++
++/* TPMA_NV */
++#define TPMA_NV_PPWRITE			0x00000001U
++#define TPMA_NV_WRITEDEFINE		0x00002000U
++#define TPMA_NV_PPREAD			0x00010000U
++#define TPMA_NV_OWNERREAD		0x00020000U
++#define TPMA_NV_AUTHREAD		0x00040000U
++#define TPMA_NV_NO_DA			0x02000000U
++#define TPMA_NV_PLATFORMCREATE		0x40000000U
++
++/*
++ * TCG EK Credential Profile 2.5, template H-3 (ECC NIST P-384, high range):
++ * the attributes and policy of tpm2_createek -G ecc384 (ATTRS_B, PolicyB
++ * SHA-384), AES-256-CFB, no scheme, no KDF, empty unique field.
++ */
++#define EK_ATTRIBUTES	(TPMA_OBJECT_FIXEDTPM | TPMA_OBJECT_FIXEDPARENT | \
++			 TPMA_OBJECT_SENSITIVEDATAORIGIN |		  \
++			 TPMA_OBJECT_USERWITHAUTH |			  \
++			 TPMA_OBJECT_ADMINWITHPOLICY |			  \
++			 TPMA_OBJECT_RESTRICTED | TPMA_OBJECT_DECRYPT)
++
++static const uint8_t ek_policy_b_sha384[48] = {
++	0xB2, 0x6E, 0x7D, 0x28, 0xD1, 0x1A, 0x50, 0xBC, 0x53, 0xD8, 0x82, 0xBC,
++	0xF5, 0xFD, 0x3A, 0x1A, 0x07, 0x41, 0x48, 0xBB, 0x35, 0xD3, 0xB4, 0xE4,
++	0xCB, 0x1C, 0x0A, 0xD9, 0xBD, 0xE4, 0x19, 0xCA, 0xCB, 0x47, 0xBA, 0x09,
++	0x69, 0x96, 0x46, 0x15, 0x0F, 0x9F, 0xC0, 0x00, 0xF3, 0xF8, 0x0E, 0x12
++};
++
++/*
++ * The AK: a restricted ECDSA (SHA-384) NIST P-384 signing key, a primary of
++ * the endorsement hierarchy with an empty authValue and policy, persistent at
++ * a handle of the owner range (TPM 2.0 Part 2, 7.4: 0x81000000-0x817FFFFF):
++ * platform authorisation may only make platform hierarchy objects persistent
++ * (TPM 2.0 Part 3, TPM2_EvictControl), and the owner authValue is still empty
++ * here. The OS, as the owner, can evict it, but cannot put another key there
++ * that the RSE measurement vouches for. It signs only data the TPM made
++ * (TPMS_ATTEST with TPM_GENERATED_VALUE), such as quotes.
++ * Keep AK_PERSISTENT_HANDLE in sync with FTPM_AK_HANDLE (ftpm_ek.h).
++ */
++#define AK_ATTRIBUTES	(TPMA_OBJECT_FIXEDTPM | TPMA_OBJECT_FIXEDPARENT | \
++			 TPMA_OBJECT_SENSITIVEDATAORIGIN |		  \
++			 TPMA_OBJECT_USERWITHAUTH |			  \
++			 TPMA_OBJECT_RESTRICTED | TPMA_OBJECT_SIGN)
++#define AK_PERSISTENT_HANDLE	FTPM_AK_HANDLE
++
++/* NV index of the ECC NIST P-384 EK certificate (high range) */
++#define EK_CERT_NV_INDEX	0x01C00016U
++#define EK_CERT_NV_ATTRIBUTES	(TPMA_NV_PPWRITE | TPMA_NV_WRITEDEFINE |   \
++				 TPMA_NV_PPREAD | TPMA_NV_OWNERREAD |	   \
++				 TPMA_NV_AUTHREAD | TPMA_NV_NO_DA |	   \
++				 TPMA_NV_PLATFORMCREATE)
++#define NV_WRITE_CHUNK		512U
++
++#define P384_SIZE		48U
++#define TPM_CMD_SIZE		4096U
++#define CERT_MAX_SIZE		1536U
++
++/* ------------------------------------------------------------------------ */
++/* Hashes */
++
++static void sha256(const uint8_t *data, size_t len, uint8_t *out)
++{
++	(void)mbedtls_sha256(data, len, out, 0);
++}
++
++static void sha384(const uint8_t *data, size_t len, uint8_t *out)
++{
++	(void)mbedtls_sha512(data, len, out, 1);
++}
++
++/* ------------------------------------------------------------------------ */
++/* Byte buffers */
++
++struct buf {
++	uint8_t *data;
++	size_t len;
++	size_t max;
++	bool err;
++};
++
++static void buf_init(struct buf *b, uint8_t *data, size_t max)
++{
++	b->data = data;
++	b->len = 0U;
++	b->max = max;
++	b->err = false;
++}
++
++static void put_bytes(struct buf *b, const void *data, size_t len)
++{
++	if (b->err || (len > (b->max - b->len))) {
++		b->err = true;
++		return;
++	}
++	memcpy(&b->data[b->len], data, len);
++	b->len += len;
++}
++
++static void put_u8(struct buf *b, uint8_t v)
++{
++	put_bytes(b, &v, 1U);
++}
++
++static void put_u16(struct buf *b, uint16_t v)
++{
++	uint8_t be[2] = { (uint8_t)(v >> 8), (uint8_t)v };
++
++	put_bytes(b, be, sizeof(be));
++}
++
++static void put_u32(struct buf *b, uint32_t v)
++{
++	uint8_t be[4] = { (uint8_t)(v >> 24), (uint8_t)(v >> 16),
++			  (uint8_t)(v >> 8), (uint8_t)v };
++
++	put_bytes(b, be, sizeof(be));
++}
++
++static void put_tpm2b(struct buf *b, const void *data, uint16_t len)
++{
++	put_u16(b, len);
++	put_bytes(b, data, len);
++}
++
++static uint16_t get_u16(const uint8_t *p)
++{
++	return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
++}
++
++static uint32_t get_u32(const uint8_t *p)
++{
++	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
++	       ((uint32_t)p[2] << 8) | (uint32_t)p[3];
++}
++
++/* Response reader with bounds checks */
++struct rd {
++	const uint8_t *p;
++	size_t left;
++	bool err;
++};
++
++static const uint8_t *rd_take(struct rd *r, size_t len)
++{
++	const uint8_t *p = r->p;
++
++	if (r->err || (len > r->left)) {
++		r->err = true;
++		return NULL;
++	}
++	r->p += len;
++	r->left -= len;
++	return p;
++}
++
++static uint16_t rd_u16(struct rd *r)
++{
++	const uint8_t *p = rd_take(r, 2U);
++
++	return (p != NULL) ? get_u16(p) : 0U;
++}
++
++static uint32_t rd_u32(struct rd *r)
++{
++	const uint8_t *p = rd_take(r, 4U);
++
++	return (p != NULL) ? get_u32(p) : 0U;
++}
++
++/* TPM2B: returns the data, its size in *len */
++static const uint8_t *rd_tpm2b(struct rd *r, uint16_t *len)
++{
++	*len = rd_u16(r);
++	return rd_take(r, *len);
++}
++
++/* ------------------------------------------------------------------------ */
++/* TPM commands */
++
++static uint8_t tpm_cmd[TPM_CMD_SIZE];
++static uint8_t tpm_rsp[TPM_CMD_SIZE];
++
++static void cmd_begin(struct buf *b, uint16_t tag, uint32_t cc)
++{
++	buf_init(b, tpm_cmd, sizeof(tpm_cmd));
++	put_u16(b, tag);
++	put_u32(b, 0U);		/* commandSize, set by cmd_run() */
++	put_u32(b, cc);
++}
++
++/* Authorization area with one empty password session */
++static void cmd_pw_session(struct buf *b)
++{
++	put_u32(b, 9U);		/* authorizationSize */
++	put_u32(b, TPM_RS_PW);
++	put_u16(b, 0U);		/* nonce */
++	put_u8(b, 0U);		/* sessionAttributes */
++	put_u16(b, 0U);		/* hmac */
++}
++
++/*
++ * Run the command at locality 0. On success, *r reads the response after
++ * the header. Returns the TPM response code, or -1 if the command could not
++ * be built or the response is malformed.
++ */
++static int64_t cmd_run(struct buf *b, struct rd *r)
++{
++	uint8_t *rsp = tpm_cmd;
++	size_t rsp_len = 0;
++	uint32_t rc;
++
++	if (b->err) {
++		return -1;
++	}
++
++	b->data[2] = (uint8_t)(b->len >> 24);
++	b->data[3] = (uint8_t)(b->len >> 16);
++	b->data[4] = (uint8_t)(b->len >> 8);
++	b->data[5] = (uint8_t)b->len;
++
++	/* The response replaces the command in tpm_cmd */
++	ms_tpm_backend_execute_command(0U, b->data, b->len, &rsp, &rsp_len,
++				       sizeof(tpm_cmd));
++
++	if ((rsp_len < 10U) || (rsp_len > sizeof(tpm_rsp)) ||
++	    (get_u32(&rsp[2]) != rsp_len)) {
++		return -1;
++	}
++	memmove(tpm_rsp, rsp, rsp_len);
++
++	rc = get_u32(&tpm_rsp[6]);
++	r->p = &tpm_rsp[10];
++	r->left = rsp_len - 10U;
++	r->err = false;
++
++	return rc;
++}
++
++static int tpm_check(const char *what, int64_t rc)
++{
++	if (rc != TPM_RC_SUCCESS) {
++		EMSG("EK provisioning: %s failed (0x%llx)", what,
++		     (unsigned long long)rc);
++		return -1;
++	}
++	return 0;
++}
++
++static int tpm_startup_shutdown(uint32_t cc)
++{
++	struct buf b;
++	struct rd r;
++
++	cmd_begin(&b, TPM_ST_NO_SESSIONS, cc);
++	put_u16(&b, TPM_SU_CLEAR);
++	return tpm_check((cc == TPM_CC_STARTUP) ? "TPM2_Startup" :
++		"TPM2_Shutdown", cmd_run(&b, &r));
++}
++
++static void tpm_flush(uint32_t handle)
++{
++	struct buf b;
++	struct rd r;
++
++	cmd_begin(&b, TPM_ST_NO_SESSIONS, TPM_CC_FLUSH_CONTEXT);
++	put_u32(&b, handle);
++	(void)tpm_check("TPM2_FlushContext", cmd_run(&b, &r));
++}
++
++/* TPM2_GetCapability(TPM_CAP_TPM_PROPERTIES) of one property, 0 on error */
++static uint32_t tpm_property(uint32_t property)
++{
++	struct buf b;
++	struct rd r;
++
++	cmd_begin(&b, TPM_ST_NO_SESSIONS, TPM_CC_GET_CAPABILITY);
++	put_u32(&b, TPM_CAP_TPM_PROPERTIES);
++	put_u32(&b, property);
++	put_u32(&b, 1U);
++	if (tpm_check("TPM2_GetCapability", cmd_run(&b, &r)) != 0) {
++		return 0U;
++	}
++
++	(void)rd_take(&r, 1U);			/* moreData */
++	if ((rd_u32(&r) != TPM_CAP_TPM_PROPERTIES) || (rd_u32(&r) < 1U) ||
++	    (rd_u32(&r) != property)) {
++		return 0U;
++	}
++
++	return rd_u32(&r);
++}
++
++/*
++ * Parse an ECC TPMT_PUBLIC and return its public point (x, y), each
++ * P384_SIZE bytes.
++ */
++static int parse_ecc_public(struct rd *r, uint8_t *x, uint8_t *y)
++{
++	const uint8_t *px, *py;
++	uint16_t len, alg;
++
++	if (rd_u16(r) != TPM_ALG_ECC) {		/* type */
++		return -1;
++	}
++	(void)rd_u16(r);			/* nameAlg */
++	(void)rd_u32(r);			/* objectAttributes */
++	(void)rd_tpm2b(r, &len);		/* authPolicy */
++	alg = rd_u16(r);			/* symmetric */
++	if (alg != TPM_ALG_NULL) {
++		(void)rd_u32(r);		/* keyBits, mode */
++	}
++	if (rd_u16(r) != TPM_ALG_NULL) {	/* scheme */
++		(void)rd_u16(r);		/* hashAlg */
++	}
++	if (rd_u16(r) != TPM_ECC_NIST_P384) {	/* curveID */
++		return -1;
++	}
++	if (rd_u16(r) != TPM_ALG_NULL) {	/* kdf */
++		(void)rd_u16(r);
++	}
++	px = rd_tpm2b(r, &len);
++	if (r->err || (len != P384_SIZE)) {
++		return -1;
++	}
++	py = rd_tpm2b(r, &len);
++	if (r->err || (len != P384_SIZE)) {
++		return -1;
++	}
++	memcpy(x, px, P384_SIZE);
++	memcpy(y, py, P384_SIZE);
++
++	return 0;
++}
++
++/* TPM2_CreatePrimary(TPM_RH_ENDORSEMENT, template H-3) */
++static int tpm_create_ek(uint32_t *handle, uint8_t *x, uint8_t *y)
++{
++	struct buf b;
++	struct rd r, pub;
++	const uint8_t *area;
++	uint16_t len;
++	size_t size_at;
++
++	cmd_begin(&b, TPM_ST_SESSIONS, TPM_CC_CREATE_PRIMARY);
++	put_u32(&b, TPM_RH_ENDORSEMENT);
++	cmd_pw_session(&b);
++
++	/* inSensitive: empty userAuth and data */
++	put_u16(&b, 4U);
++	put_u16(&b, 0U);
++	put_u16(&b, 0U);
++
++	/* inPublic */
++	size_at = b.len;
++	put_u16(&b, 0U);
++	put_u16(&b, TPM_ALG_ECC);
++	put_u16(&b, TPM_ALG_SHA384);
++	put_u32(&b, EK_ATTRIBUTES);
++	put_tpm2b(&b, ek_policy_b_sha384, sizeof(ek_policy_b_sha384));
++	put_u16(&b, TPM_ALG_AES);
++	put_u16(&b, 256U);
++	put_u16(&b, TPM_ALG_CFB);
++	put_u16(&b, TPM_ALG_NULL);		/* scheme */
++	put_u16(&b, TPM_ECC_NIST_P384);
++	put_u16(&b, TPM_ALG_NULL);		/* kdf */
++	put_u16(&b, 0U);			/* unique.x */
++	put_u16(&b, 0U);			/* unique.y */
++	if (!b.err) {
++		b.data[size_at] = (uint8_t)((b.len - size_at - 2U) >> 8);
++		b.data[size_at + 1U] = (uint8_t)(b.len - size_at - 2U);
++	}
++
++	put_u16(&b, 0U);			/* outsideInfo */
++	put_u32(&b, 0U);			/* creationPCR: count */
++
++	if (tpm_check("TPM2_CreatePrimary", cmd_run(&b, &r)) != 0) {
++		return -1;
++	}
++
++	*handle = rd_u32(&r);
++	(void)rd_u32(&r);			/* parameterSize */
++	area = rd_tpm2b(&r, &len);		/* outPublic */
++	if (r.err) {
++		return -1;
++	}
++	pub.p = area;
++	pub.left = len;
++	pub.err = false;
++
++	if (parse_ecc_public(&pub, x, y) != 0) {
++		return -1;
++	}
++
++	sha256(area, len, ek_public_sha256);
++	ek_public_valid = true;
++
++	return 0;
++}
++
++/* TPM2_CreatePrimary(TPM_RH_ENDORSEMENT, AK template) */
++static int tpm_create_ak(uint32_t *handle)
++{
++	struct buf b;
++	struct rd r;
++	const uint8_t *area;
++	uint16_t len;
++	size_t size_at;
++
++	cmd_begin(&b, TPM_ST_SESSIONS, TPM_CC_CREATE_PRIMARY);
++	put_u32(&b, TPM_RH_ENDORSEMENT);
++	cmd_pw_session(&b);
++
++	/* inSensitive: empty userAuth and data */
++	put_u16(&b, 4U);
++	put_u16(&b, 0U);
++	put_u16(&b, 0U);
++
++	/* inPublic */
++	size_at = b.len;
++	put_u16(&b, 0U);
++	put_u16(&b, TPM_ALG_ECC);
++	put_u16(&b, TPM_ALG_SHA384);
++	put_u32(&b, AK_ATTRIBUTES);
++	put_u16(&b, 0U);			/* authPolicy */
++	put_u16(&b, TPM_ALG_NULL);		/* symmetric */
++	put_u16(&b, TPM_ALG_ECDSA);		/* scheme */
++	put_u16(&b, TPM_ALG_SHA384);
++	put_u16(&b, TPM_ECC_NIST_P384);
++	put_u16(&b, TPM_ALG_NULL);		/* kdf */
++	put_u16(&b, 0U);			/* unique.x */
++	put_u16(&b, 0U);			/* unique.y */
++	if (!b.err) {
++		b.data[size_at] = (uint8_t)((b.len - size_at - 2U) >> 8);
++		b.data[size_at + 1U] = (uint8_t)(b.len - size_at - 2U);
++	}
++
++	put_u16(&b, 0U);			/* outsideInfo */
++	put_u32(&b, 0U);			/* creationPCR: count */
++
++	if (tpm_check("TPM2_CreatePrimary (AK)", cmd_run(&b, &r)) != 0) {
++		return -1;
++	}
++
++	*handle = rd_u32(&r);
++	(void)rd_u32(&r);			/* parameterSize */
++	area = rd_tpm2b(&r, &len);		/* outPublic */
++	if (r.err) {
++		tpm_flush(*handle);
++		return -1;
++	}
++
++	sha256(area, len, ak_public_sha256);
++
++	return 0;
++}
++
++/* TPM2_EvictControl(TPM_RH_OWNER): make a transient object persistent */
++static int tpm_persist(uint32_t handle, uint32_t persistent)
++{
++	struct buf b;
++	struct rd r;
++
++	cmd_begin(&b, TPM_ST_SESSIONS, TPM_CC_EVICT_CONTROL);
++	put_u32(&b, TPM_RH_OWNER);
++	put_u32(&b, handle);
++	cmd_pw_session(&b);
++	put_u32(&b, persistent);
++
++	return tpm_check("TPM2_EvictControl", cmd_run(&b, &r));
++}
++
++/* Create the AK and make it persistent at AK_PERSISTENT_HANDLE */
++static int tpm_provision_ak(void)
++{
++	uint32_t ak;
++	int rc;
++
++	if (tpm_create_ak(&ak) != 0) {
++		return -1;
++	}
++	rc = tpm_persist(ak, AK_PERSISTENT_HANDLE);
++	tpm_flush(ak);
++	if (rc != 0) {
++		return -1;
++	}
++	ak_public_valid = true;
++	IMSG("AK (ECDSA P-384, restricted) at persistent handle 0x%x",
++	     AK_PERSISTENT_HANDLE);
++
++	return 0;
++}
++
++/* TPM2_LoadExternal of the CA signing key into the NULL hierarchy */
++static int tpm_load_ca_key(uint32_t *handle)
++{
++	struct buf b;
++	struct rd r;
++	size_t size_at;
++
++	cmd_begin(&b, TPM_ST_NO_SESSIONS, TPM_CC_LOAD_EXTERNAL);
++
++	/* inPrivate: TPM2B_SENSITIVE */
++	put_u16(&b, (uint16_t)(2U + 2U + 2U + 2U + P384_SIZE));
++	put_u16(&b, TPM_ALG_ECC);		/* sensitiveType */
++	put_u16(&b, 0U);			/* authValue */
++	put_u16(&b, 0U);			/* seedValue */
++	put_tpm2b(&b, ftpm_ek_ca_priv, P384_SIZE);
++
++	/* inPublic */
++	size_at = b.len;
++	put_u16(&b, 0U);
++	put_u16(&b, TPM_ALG_ECC);
++	put_u16(&b, TPM_ALG_SHA384);
++	put_u32(&b, TPMA_OBJECT_USERWITHAUTH | TPMA_OBJECT_NODA |
++		    TPMA_OBJECT_SIGN);
++	put_u16(&b, 0U);			/* authPolicy */
++	put_u16(&b, TPM_ALG_NULL);		/* symmetric */
++	put_u16(&b, TPM_ALG_ECDSA);		/* scheme */
++	put_u16(&b, TPM_ALG_SHA384);
++	put_u16(&b, TPM_ECC_NIST_P384);
++	put_u16(&b, TPM_ALG_NULL);		/* kdf */
++	put_tpm2b(&b, ftpm_ek_ca_pub_x, P384_SIZE);
++	put_tpm2b(&b, ftpm_ek_ca_pub_y, P384_SIZE);
++	if (!b.err) {
++		b.data[size_at] = (uint8_t)((b.len - size_at - 2U) >> 8);
++		b.data[size_at + 1U] = (uint8_t)(b.len - size_at - 2U);
++	}
++
++	put_u32(&b, TPM_RH_NULL);		/* hierarchy */
++
++	if (tpm_check("TPM2_LoadExternal", cmd_run(&b, &r)) != 0) {
++		return -1;
++	}
++
++	*handle = rd_u32(&r);
++	return r.err ? -1 : 0;
++}
++
++/* TPM2_Sign: ECDSA (key scheme) over a SHA-384 digest, returns r and s */
++static int tpm_sign(uint32_t handle, const uint8_t *digest, uint8_t *sig_r,
++		    uint16_t *sig_r_len, uint8_t *sig_s, uint16_t *sig_s_len)
++{
++	struct buf b;
++	struct rd r;
++	const uint8_t *p;
++
++	cmd_begin(&b, TPM_ST_SESSIONS, TPM_CC_SIGN);
++	put_u32(&b, handle);
++	cmd_pw_session(&b);
++	put_tpm2b(&b, digest, P384_SIZE);
++	put_u16(&b, TPM_ALG_NULL);		/* inScheme: the key's */
++	put_u16(&b, TPM_ST_HASHCHECK);		/* validation: NULL ticket */
++	put_u32(&b, TPM_RH_NULL);
++	put_u16(&b, 0U);
++
++	if (tpm_check("TPM2_Sign", cmd_run(&b, &r)) != 0) {
++		return -1;
++	}
++
++	(void)rd_u32(&r);			/* parameterSize */
++	if ((rd_u16(&r) != TPM_ALG_ECDSA) || (rd_u16(&r) != TPM_ALG_SHA384)) {
++		return -1;
++	}
++	p = rd_tpm2b(&r, sig_r_len);
++	if (r.err || (*sig_r_len > P384_SIZE)) {
++		return -1;
++	}
++	memcpy(sig_r, p, *sig_r_len);
++	p = rd_tpm2b(&r, sig_s_len);
++	if (r.err || (*sig_s_len > P384_SIZE)) {
++		return -1;
++	}
++	memcpy(sig_s, p, *sig_s_len);
++
++	return 0;
++}
++
++/* Define, write and write lock the EK certificate NV index */
++static int tpm_store_cert(const uint8_t *cert, size_t cert_len)
++{
++	struct buf b;
++	struct rd r;
++	size_t off;
++
++	cmd_begin(&b, TPM_ST_SESSIONS, TPM_CC_NV_DEFINE_SPACE);
++	put_u32(&b, TPM_RH_PLATFORM);
++	cmd_pw_session(&b);
++	put_u16(&b, 0U);			/* auth */
++	put_u16(&b, 4U + 2U + 4U + 2U + 2U);	/* publicInfo size */
++	put_u32(&b, EK_CERT_NV_INDEX);
++	put_u16(&b, TPM_ALG_SHA256);
++	put_u32(&b, EK_CERT_NV_ATTRIBUTES);
++	put_u16(&b, 0U);			/* authPolicy */
++	put_u16(&b, (uint16_t)cert_len);
++	if (tpm_check("TPM2_NV_DefineSpace", cmd_run(&b, &r)) != 0) {
++		return -1;
++	}
++
++	for (off = 0U; off < cert_len; off += NV_WRITE_CHUNK) {
++		size_t chunk = cert_len - off;
++
++		if (chunk > NV_WRITE_CHUNK) {
++			chunk = NV_WRITE_CHUNK;
++		}
++
++		cmd_begin(&b, TPM_ST_SESSIONS, TPM_CC_NV_WRITE);
++		put_u32(&b, TPM_RH_PLATFORM);
++		put_u32(&b, EK_CERT_NV_INDEX);
++		cmd_pw_session(&b);
++		put_tpm2b(&b, &cert[off], (uint16_t)chunk);
++		put_u16(&b, (uint16_t)off);
++		if (tpm_check("TPM2_NV_Write", cmd_run(&b, &r)) != 0) {
++			return -1;
++		}
++	}
++
++	cmd_begin(&b, TPM_ST_SESSIONS, TPM_CC_NV_WRITE_LOCK);
++	put_u32(&b, TPM_RH_PLATFORM);
++	put_u32(&b, EK_CERT_NV_INDEX);
++	cmd_pw_session(&b);
++
++	return tpm_check("TPM2_NV_WriteLock", cmd_run(&b, &r));
++}
++
++/* ------------------------------------------------------------------------ */
++/* DER encoding of the EK certificate */
++
++static void der_len(struct buf *b, size_t len)
++{
++	if (len < 0x80U) {
++		put_u8(b, (uint8_t)len);
++	} else if (len < 0x100U) {
++		put_u8(b, 0x81U);
++		put_u8(b, (uint8_t)len);
++	} else {
++		put_u8(b, 0x82U);
++		put_u16(b, (uint16_t)len);
++	}
++}
++
++static void der_tlv(struct buf *b, uint8_t tag, const void *data, size_t len)
++{
++	put_u8(b, tag);
++	der_len(b, len);
++	put_bytes(b, data, len);
++}
++
++/* Wrap the content of src in a tag and append it to dst */
++static void der_wrap(struct buf *dst, uint8_t tag, const struct buf *src)
++{
++	if (src->err) {
++		dst->err = true;
++		return;
++	}
++	der_tlv(dst, tag, src->data, src->len);
++}
++
++/* INTEGER from an unsigned big-endian value */
++static void der_uint(struct buf *b, const uint8_t *v, size_t len)
++{
++	while ((len > 1U) && (v[0] == 0U)) {
++		v++;
++		len--;
++	}
++	put_u8(b, 0x02U);
++	if ((len == 0U) || ((v[0] & 0x80U) != 0U)) {
++		der_len(b, len + 1U);
++		put_u8(b, 0U);
++	} else {
++		der_len(b, len);
++	}
++	put_bytes(b, v, len);
++}
++
++#define DER_SEQ		0x30U
++#define DER_SET		0x31U
++#define DER_OID		0x06U
++#define DER_BOOL	0x01U
++#define DER_OCTETS	0x04U
++#define DER_BITS	0x03U
++#define DER_UTF8	0x0CU
++#define DER_UTCTIME	0x17U
++#define DER_GENTIME	0x18U
++
++static const uint8_t oid_ecdsa_sha384[] = {
++	0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x03 };
++static const uint8_t oid_ec_public_key[] = {
++	0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01 };
++static const uint8_t oid_secp384r1[] = { 0x2B, 0x81, 0x04, 0x00, 0x22 };
++static const uint8_t oid_basic_constraints[] = { 0x55, 0x1D, 0x13 };
++static const uint8_t oid_key_usage[] = { 0x55, 0x1D, 0x0F };
++static const uint8_t oid_ext_key_usage[] = { 0x55, 0x1D, 0x25 };
++static const uint8_t oid_authority_key_id[] = { 0x55, 0x1D, 0x23 };
++static const uint8_t oid_subject_alt_name[] = { 0x55, 0x1D, 0x11 };
++/* tcg-kp-EKCertificate 2.23.133.8.1 */
++static const uint8_t oid_tcg_kp_ek_cert[] = { 0x67, 0x81, 0x05, 0x08, 0x01 };
++/* tcg-at-tpmManufacturer/Model/Version 2.23.133.2.1/2/3 */
++static const uint8_t oid_tcg_at_tpm_manufacturer[] = {
++	0x67, 0x81, 0x05, 0x02, 0x01 };
++static const uint8_t oid_tcg_at_tpm_model[] = { 0x67, 0x81, 0x05, 0x02, 0x02 };
++static const uint8_t oid_tcg_at_tpm_version[] = {
++	0x67, 0x81, 0x05, 0x02, 0x03 };
++
++static void der_alg_ecdsa_sha384(struct buf *b)
++{
++	uint8_t tmp[16];
++	struct buf seq;
++
++	buf_init(&seq, tmp, sizeof(tmp));
++	der_tlv(&seq, DER_OID, oid_ecdsa_sha384, sizeof(oid_ecdsa_sha384));
++	der_wrap(b, DER_SEQ, &seq);
++}
++
++/* Extension: SEQUENCE { OID, [critical,] OCTET STRING { value } } */
++static void der_extension(struct buf *b, const uint8_t *oid, size_t oid_len,
++			  bool critical, const struct buf *value)
++{
++	static const uint8_t true_val = 0xFFU;
++	uint8_t tmp[256];
++	struct buf ext;
++
++	buf_init(&ext, tmp, sizeof(tmp));
++	der_tlv(&ext, DER_OID, oid, oid_len);
++	if (critical) {
++		der_tlv(&ext, DER_BOOL, &true_val, 1U);
++	}
++	der_wrap(&ext, DER_OCTETS, value);
++	der_wrap(b, DER_SEQ, &ext);
++}
++
++/* RelativeDistinguishedName with one attribute (UTF8String value) */
++static void der_rdn(struct buf *b, const uint8_t *oid, size_t oid_len,
++		    const char *value)
++{
++	uint8_t tmp[64], tmp2[64];
++	struct buf atv, set;
++
++	buf_init(&atv, tmp, sizeof(tmp));
++	der_tlv(&atv, DER_OID, oid, oid_len);
++	der_tlv(&atv, DER_UTF8, value, strlen(value));
++	buf_init(&set, tmp2, sizeof(tmp2));
++	der_wrap(&set, DER_SEQ, &atv);
++	der_wrap(b, DER_SET, &set);
++}
++
++static void hex32(char *out, uint32_t v)
++{
++	static const char digits[] = "0123456789ABCDEF";
++
++	for (int i = 7; i >= 0; i--) {
++		out[i] = digits[v & 0xFU];
++		v >>= 4;
++	}
++	out[8] = '\0';
++}
++
++static void vendor_chars(char *out, uint32_t v)
++{
++	for (int i = 0; i < 4; i++) {
++		char c = (char)(v >> (24 - (8 * i)));
++
++		out[i] = ((c >= 0x20) && (c < 0x7F)) ? c : ' ';
++	}
++}
++
++/* Extensions of the EK certificate (TCG EK Credential Profile 2.5, 3.2) */
++static void der_ek_extensions(struct buf *b)
++{
++	static const uint8_t basic_constraints[] = { 0x30, 0x00 };
++	/* keyAgreement (bit 4) for an ECC EK */
++	static const uint8_t key_usage[] = { 0x03, 0x02, 0x03, 0x08 };
++	char manufacturer[12] = "id:";
++	char version[12] = "id:";
++	char model[9];
++	uint8_t tmp[256], tmp2[256], tmp3[256];
++	struct buf value, inner, name;
++
++	/* basicConstraints: CA FALSE, critical */
++	buf_init(&value, tmp, sizeof(tmp));
++	put_bytes(&value, basic_constraints, sizeof(basic_constraints));
++	der_extension(b, oid_basic_constraints, sizeof(oid_basic_constraints),
++		      true, &value);
++
++	/* keyUsage: keyAgreement, critical */
++	buf_init(&value, tmp, sizeof(tmp));
++	put_bytes(&value, key_usage, sizeof(key_usage));
++	der_extension(b, oid_key_usage, sizeof(oid_key_usage), true, &value);
++
++	/* extKeyUsage: tcg-kp-EKCertificate */
++	buf_init(&inner, tmp2, sizeof(tmp2));
++	der_tlv(&inner, DER_OID, oid_tcg_kp_ek_cert,
++		sizeof(oid_tcg_kp_ek_cert));
++	buf_init(&value, tmp, sizeof(tmp));
++	der_wrap(&value, DER_SEQ, &inner);
++	der_extension(b, oid_ext_key_usage, sizeof(oid_ext_key_usage), false,
++		      &value);
++
++	/* authorityKeyIdentifier: keyIdentifier [0] */
++	buf_init(&inner, tmp2, sizeof(tmp2));
++	der_tlv(&inner, 0x80U, ftpm_ek_ca_key_id, sizeof(ftpm_ek_ca_key_id));
++	buf_init(&value, tmp, sizeof(tmp));
++	der_wrap(&value, DER_SEQ, &inner);
++	der_extension(b, oid_authority_key_id, sizeof(oid_authority_key_id),
++		      false, &value);
++
++	/*
++	 * subjectAltName: directoryName with the TPM manufacturer, model and
++	 * version, critical (the subject is empty).
++	 */
++	hex32(&manufacturer[3], tpm_property(TPM_PT_MANUFACTURER));
++	hex32(&version[3], tpm_property(TPM_PT_FIRMWARE_VERSION_1));
++	vendor_chars(&model[0], tpm_property(TPM_PT_VENDOR_STRING_1));
++	vendor_chars(&model[4], tpm_property(TPM_PT_VENDOR_STRING_2));
++	model[8] = '\0';
++
++	buf_init(&name, tmp3, sizeof(tmp3));
++	der_rdn(&name, oid_tcg_at_tpm_manufacturer,
++		sizeof(oid_tcg_at_tpm_manufacturer), manufacturer);
++	der_rdn(&name, oid_tcg_at_tpm_model, sizeof(oid_tcg_at_tpm_model),
++		model);
++	der_rdn(&name, oid_tcg_at_tpm_version, sizeof(oid_tcg_at_tpm_version),
++		version);
++	buf_init(&inner, tmp2, sizeof(tmp2));
++	der_wrap(&inner, DER_SEQ, &name);		/* Name */
++	buf_init(&name, tmp3, sizeof(tmp3));
++	der_wrap(&name, 0xA4U, &inner);			/* [4] directoryName */
++	buf_init(&value, tmp, sizeof(tmp));
++	der_wrap(&value, DER_SEQ, &name);		/* GeneralNames */
++	der_extension(b, oid_subject_alt_name, sizeof(oid_subject_alt_name),
++		      true, &value);
++}
++
++/* TBSCertificate for the EK public point (x, y) */
++static void der_ek_tbs(struct buf *tbs, const uint8_t *x, const uint8_t *y)
++{
++	static const uint8_t version[] = { 0x02, 0x01, 0x02 };	/* v3 */
++	static const char not_before[] = "260101000000Z";
++	static const char not_after[] = "99991231235959Z";
++	uint8_t serial[P384_SIZE];
++	uint8_t point[1U + (2U * P384_SIZE)];
++	uint8_t tmp[512], tmp2[512];
++	struct buf seq, inner;
++
++	buf_init(&seq, tmp, sizeof(tmp));
++
++	/* version [0] */
++	buf_init(&inner, tmp2, sizeof(tmp2));
++	put_bytes(&inner, version, sizeof(version));
++	der_wrap(&seq, 0xA0U, &inner);
++
++	/* serialNumber: 16 bytes of SHA-384(x || y), positive, non-zero */
++	point[0] = 0x04U;
++	memcpy(&point[1], x, P384_SIZE);
++	memcpy(&point[1U + P384_SIZE], y, P384_SIZE);
++	sha384(&point[1], 2U * P384_SIZE, serial);
++	serial[0] = (uint8_t)((serial[0] & 0x7FU) | 0x40U);
++	der_uint(&seq, serial, 16U);
++
++	der_alg_ecdsa_sha384(&seq);
++
++	/* issuer: subject of the CA certificate */
++	put_bytes(&seq, ftpm_ek_ca_name, sizeof(ftpm_ek_ca_name));
++
++	/* validity */
++	buf_init(&inner, tmp2, sizeof(tmp2));
++	der_tlv(&inner, DER_UTCTIME, not_before, sizeof(not_before) - 1U);
++	der_tlv(&inner, DER_GENTIME, not_after, sizeof(not_after) - 1U);
++	der_wrap(&seq, DER_SEQ, &inner);
++
++	/* subject: empty */
++	der_tlv(&seq, DER_SEQ, "", 0U);
++
++	/* subjectPublicKeyInfo */
++	{
++		uint8_t alg_tmp[32], spki_tmp[160], bits[2U + 2U * P384_SIZE];
++		struct buf alg, spki;
++
++		buf_init(&alg, alg_tmp, sizeof(alg_tmp));
++		der_tlv(&alg, DER_OID, oid_ec_public_key,
++			sizeof(oid_ec_public_key));
++		der_tlv(&alg, DER_OID, oid_secp384r1, sizeof(oid_secp384r1));
++		buf_init(&spki, spki_tmp, sizeof(spki_tmp));
++		der_wrap(&spki, DER_SEQ, &alg);
++		bits[0] = 0U;			/* unused bits */
++		memcpy(&bits[1], point, sizeof(point));
++		der_tlv(&spki, DER_BITS, bits, 1U + sizeof(point));
++		der_wrap(&seq, DER_SEQ, &spki);
++	}
++
++	/* extensions [3] */
++	{
++		uint8_t ext_tmp[512], seq_tmp[512];
++		struct buf exts, ext_seq;
++
++		buf_init(&exts, ext_tmp, sizeof(ext_tmp));
++		der_ek_extensions(&exts);
++		buf_init(&ext_seq, seq_tmp, sizeof(seq_tmp));
++		der_wrap(&ext_seq, DER_SEQ, &exts);
++		der_wrap(&seq, 0xA3U, &ext_seq);
++	}
++
++	der_wrap(tbs, DER_SEQ, &seq);
++}
++
++/* ------------------------------------------------------------------------ */
++
++static uint8_t ek_cert[CERT_MAX_SIZE];
++
++int ftpm_ek_public_sha256(uint8_t *digest)
++{
++	if (!ek_public_valid) {
++		return -1;
++	}
++	memcpy(digest, ek_public_sha256, sizeof(ek_public_sha256));
++
++	return 0;
++}
++
++int ftpm_ak_public_sha256(uint8_t *digest)
++{
++	if (!ak_public_valid) {
++		return -1;
++	}
++	memcpy(digest, ak_public_sha256, sizeof(ak_public_sha256));
++
++	return 0;
++}
++
++int ftpm_provision_ek(void)
++{
++	uint8_t x[P384_SIZE], y[P384_SIZE], digest[P384_SIZE];
++	uint8_t sig_r[P384_SIZE], sig_s[P384_SIZE];
++	uint8_t tbs_tmp[1024], sig_tmp[128], body_tmp[CERT_MAX_SIZE];
++	uint16_t sig_r_len, sig_s_len;
++	uint32_t ek, ca;
++	struct buf tbs, sig, body, cert;
++	int rc;
++
++	if (tpm_startup_shutdown(TPM_CC_STARTUP) != 0) {
++		return -1;
++	}
++
++	rc = tpm_create_ek(&ek, x, y);
++	if (rc != 0) {
++		EMSG("EK provisioning: cannot create the EK");
++		goto shutdown;
++	}
++	tpm_flush(ek);
++
++	/* Certificate body */
++	buf_init(&tbs, tbs_tmp, sizeof(tbs_tmp));
++	der_ek_tbs(&tbs, x, y);
++	if (tbs.err) {
++		EMSG("EK provisioning: certificate too large");
++		rc = -1;
++		goto shutdown;
++	}
++	sha384(tbs.data, tbs.len, digest);
++
++	/* Signature by the CA key */
++	rc = tpm_load_ca_key(&ca);
++	if (rc != 0) {
++		goto shutdown;
++	}
++	rc = tpm_sign(ca, digest, sig_r, &sig_r_len, sig_s, &sig_s_len);
++	tpm_flush(ca);
++	if (rc != 0) {
++		EMSG("EK provisioning: cannot sign the certificate");
++		goto shutdown;
++	}
++
++	/* Certificate: SEQUENCE { tbs, algorithm, BIT STRING { Ecdsa-Sig } } */
++	{
++		uint8_t ecdsa_tmp[128];
++		struct buf ecdsa;
++
++		buf_init(&ecdsa, ecdsa_tmp, sizeof(ecdsa_tmp));
++		der_uint(&ecdsa, sig_r, sig_r_len);
++		der_uint(&ecdsa, sig_s, sig_s_len);
++		buf_init(&sig, sig_tmp, sizeof(sig_tmp));
++		put_u8(&sig, 0U);		/* unused bits */
++		der_wrap(&sig, DER_SEQ, &ecdsa);
++	}
++	buf_init(&body, body_tmp, sizeof(body_tmp));
++	put_bytes(&body, tbs.data, tbs.len);
++	der_alg_ecdsa_sha384(&body);
++	der_wrap(&body, DER_BITS, &sig);
++	buf_init(&cert, ek_cert, sizeof(ek_cert));
++	der_wrap(&cert, DER_SEQ, &body);
++	if (cert.err) {
++		EMSG("EK provisioning: certificate too large");
++		rc = -1;
++		goto shutdown;
++	}
++
++	rc = tpm_store_cert(cert.data, cert.len);
++	if (rc == 0) {
++		IMSG("EK certificate (ECC P-384) in NV index 0x%x, %u bytes",
++		     EK_CERT_NV_INDEX, (unsigned int)cert.len);
++	}
++	if ((rc == 0) && (tpm_provision_ak() != 0)) {
++		EMSG("EK provisioning: cannot create the AK");
++		rc = -1;
++	}
++
++shutdown:
++	if (tpm_startup_shutdown(TPM_CC_SHUTDOWN) != 0) {
++		rc = -1;
++	}
++
++	return rc;
++}
+diff --git a/deployments/ftpm/env/commonsp/ftpm_ek.h b/deployments/ftpm/env/commonsp/ftpm_ek.h
+new file mode 100644
+index 00000000..7ca75201
+--- /dev/null
++++ b/deployments/ftpm/env/commonsp/ftpm_ek.h
+@@ -0,0 +1,44 @@
++/* SPDX-License-Identifier: BSD-3-Clause */
++/*
++ * Copyright (c) 2026, 3mdeb. All rights reserved.
++ */
++
++#ifndef FTPM_EK_H
++#define FTPM_EK_H
++
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/*
++ * The attestation key the SP creates with the EK: a restricted ECDSA (SHA-384)
++ * NIST P-384 signing key, a primary of the endorsement hierarchy, persistent
++ * at this owner handle (the OS can evict it, but not replace it with a key
++ * the platform measurement vouches for).
++ */
++#define FTPM_AK_HANDLE		0x81010100U
++
++/*
++ * Start the TPM, create the ECC P-384 EK (TCG template H-3), store its
++ * certificate, signed by the CA built into the SP, in NV index 0x01C00016,
++ * create the AK at FTPM_AK_HANDLE and shut the TPM down. The caller signals
++ * _TPM_Init afterwards. Returns 0 on success; on failure the TPM is usable,
++ * without an EK certificate or an AK.
++ */
++int ftpm_provision_ek(void);
++
++/*
++ * SHA-256 of the TPMT_PUBLIC of the EK (the bytes TPM2_CreatePrimary returns
++ * for the H-3 template) and of the AK (as TPM2_ReadPublic returns it).
++ * Return 0, or -1 if the key was not provisioned.
++ */
++int ftpm_ek_public_sha256(uint8_t *digest);
++int ftpm_ak_public_sha256(uint8_t *digest);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* FTPM_EK_H */
+diff --git a/deployments/ftpm/env/commonsp/ftpm_ek_ca_gen.py b/deployments/ftpm/env/commonsp/ftpm_ek_ca_gen.py
+new file mode 100755
+index 00000000..5adc1a56
+--- /dev/null
++++ b/deployments/ftpm/env/commonsp/ftpm_ek_ca_gen.py
+@@ -0,0 +1,249 @@
++#!/usr/bin/env python3
++#
++# Copyright (c) 2026, 3mdeb. All rights reserved.
++#
++# SPDX-License-Identifier: BSD-3-Clause
++#
++# Generate the C header with the EK certificate issuer (CA) for the fTPM SP.
++#
++#   ftpm_ek_ca_gen.py <ca key (PEM)> <ca cert (PEM or DER)> <output header>
++#
++# The CA key must be an ECC NIST P-384 key, in SEC1 ("EC PRIVATE KEY") or
++# unencrypted PKCS#8 ("PRIVATE KEY") PEM. The header holds the private scalar,
++# the public point, the subject Name of the CA certificate (the issuer of the
++# EK certificates) and its key identifier (the authority key identifier of
++# the EK certificates). The header is only rewritten when its content
++# changes. Standard library only.
++#
++
++import base64
++import hashlib
++import os
++import sys
++
++OID_EC_PUBLIC_KEY = bytes.fromhex("2a8648ce3d0201")     # 1.2.840.10045.2.1
++OID_SECP384R1 = bytes.fromhex("2b81040022")             # 1.3.132.0.34
++OID_SKI = bytes.fromhex("551d0e")                       # 2.5.29.14
++P384_SIZE = 48
++
++
++def fail(msg):
++    sys.stderr.write("ftpm_ek_ca_gen.py: %s\n" % msg)
++    sys.exit(1)
++
++
++def der_read(buf, pos):
++    """Return (tag, content start, content end) of the TLV at pos."""
++    if pos + 2 > len(buf):
++        fail("truncated DER")
++    tag = buf[pos]
++    length = buf[pos + 1]
++    pos += 2
++    if length & 0x80:
++        n = length & 0x7F
++        if n == 0 or n > 4 or pos + n > len(buf):
++            fail("bad DER length")
++        length = int.from_bytes(buf[pos:pos + n], "big")
++        pos += n
++    if pos + length > len(buf):
++        fail("truncated DER")
++    return tag, pos, pos + length
++
++
++def der_children(buf, start, end):
++    out = []
++    pos = start
++    while pos < end:
++        tag, cstart, cend = der_read(buf, pos)
++        out.append((tag, pos, cstart, cend))
++        pos = cend
++    return out
++
++
++def pem_decode(data, labels):
++    text = data.decode("ascii", errors="replace")
++    for label in labels:
++        begin = "-----BEGIN %s-----" % label
++        end = "-----END %s-----" % label
++        if begin in text:
++            body = text.split(begin, 1)[1].split(end, 1)[0]
++            return label, base64.b64decode("".join(body.split()))
++    return None, None
++
++
++def parse_ec_private_key(der):
++    """SEC1 ECPrivateKey -> (private scalar, curve OID or None)."""
++    tag, s, e = der_read(der, 0)
++    kids = der_children(der, s, e)
++    if tag != 0x30 or len(kids) < 2 or kids[1][0] != 0x04:
++        fail("not an SEC1 ECPrivateKey")
++    priv = der[kids[1][2]:kids[1][3]]
++    curve = None
++    for ktag, _, cs, ce in kids[2:]:
++        if ktag == 0xA0:
++            _, os_, oe = der_read(der, cs)
++            curve = der[os_:oe]
++    return priv, curve
++
++
++def load_private_key(path):
++    data = open(path, "rb").read()
++    label, der = pem_decode(data, ["EC PRIVATE KEY", "PRIVATE KEY"])
++    if der is None:
++        fail("%s: no EC PRIVATE KEY or PRIVATE KEY PEM block" % path)
++    if label == "EC PRIVATE KEY":
++        priv, curve = parse_ec_private_key(der)
++    else:
++        # PKCS#8 PrivateKeyInfo: version, algorithm, privateKey (SEC1)
++        tag, s, e = der_read(der, 0)
++        kids = der_children(der, s, e)
++        if tag != 0x30 or len(kids) < 3:
++            fail("bad PKCS#8 key")
++        algs = der_children(der, kids[1][2], kids[1][3])
++        if der[algs[0][2]:algs[0][3]] != OID_EC_PUBLIC_KEY:
++            fail("%s is not an EC key" % path)
++        curve = der[algs[1][2]:algs[1][3]] if len(algs) > 1 else None
++        priv, inner_curve = parse_ec_private_key(der[kids[2][2]:kids[2][3]])
++        curve = curve or inner_curve
++    if curve is not None and curve != OID_SECP384R1:
++        fail("%s is not a NIST P-384 key" % path)
++    priv = priv.rjust(P384_SIZE, b"\0")
++    if len(priv) != P384_SIZE:
++        fail("bad P-384 private key size")
++    return priv
++
++
++def load_certificate(path):
++    data = open(path, "rb").read()
++    _, der = pem_decode(data, ["CERTIFICATE"])
++    if der is None:
++        der = data
++    _, s, e = der_read(der, 0)
++    tbs_tag, _, ts, te = der_children(der, s, e)[0]
++    if tbs_tag != 0x30:
++        fail("bad certificate")
++    tbs = der_children(der, ts, te)
++    # [0] version is optional; serial, signature, issuer, validity, subject,
++    # subjectPublicKeyInfo, then optional [1] [2] [3]
++    idx = 1 if tbs[0][0] == 0xA0 else 0
++    subj = tbs[idx + 4]
++    spki = tbs[idx + 5]
++    subject = der[subj[1]:subj[3]]
++
++    spki_kids = der_children(der, spki[2], spki[3])
++    algs = der_children(der, spki_kids[0][2], spki_kids[0][3])
++    if der[algs[0][2]:algs[0][3]] != OID_EC_PUBLIC_KEY or \
++            der[algs[1][2]:algs[1][3]] != OID_SECP384R1:
++        fail("%s: CA public key is not NIST P-384" % path)
++    bits = der[spki_kids[1][2]:spki_kids[1][3]]
++    if len(bits) != 2 + 2 * P384_SIZE or bits[0] != 0 or bits[1] != 4:
++        fail("%s: CA public key is not an uncompressed P-384 point" % path)
++    point = bits[2:]
++
++    # Key identifier: the CA's subjectKeyIdentifier, or RFC 5280 method 1
++    ski = hashlib.sha1(bits[1:]).digest()
++    for tag, _, cs, ce in tbs[idx + 6:]:
++        if tag != 0xA3:
++            continue
++        _, xs, xe = der_read(der, cs)
++        for _, _, es, ee in der_children(der, xs, xe):
++            ext = der_children(der, es, ee)
++            if der[ext[0][2]:ext[0][3]] == OID_SKI:
++                octets = der[ext[-1][2]:ext[-1][3]]
++                _, ks, ke = der_read(octets, 0)
++                ski = octets[ks:ke]
++    return subject, point, ski
++
++
++# NIST P-384 domain parameters (FIPS 186-4, D.1.2.4)
++P384_P = 2**384 - 2**128 - 2**96 + 2**32 - 1
++P384_N = int("ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf"
++             "581a0db248b0a77aecec196accc52973", 16)
++P384_GX = int("aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a38"
++              "5502f25dbf55296c3a545e3872760ab7", 16)
++P384_GY = int("3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c0"
++              "0a60b1ce1d7e819d7a431d7c90ea0e5f", 16)
++
++
++def p384_mul(k):
++    """k * G on P-384, affine coordinates (no side channel protection)."""
++    p = P384_P
++
++    def add(a, b):
++        if a is None:
++            return b
++        if b is None:
++            return a
++        if a[0] == b[0]:
++            if (a[1] + b[1]) % p == 0:
++                return None
++            lam = 3 * (a[0] * a[0] - 1) * pow(2 * a[1], -1, p)  # a = -3
++        else:
++            lam = (b[1] - a[1]) * pow(b[0] - a[0], -1, p)
++        x = (lam * lam - a[0] - b[0]) % p
++        return x, (lam * (a[0] - x) - a[1]) % p
++
++    result, point = None, (P384_GX, P384_GY)
++    while k:
++        if k & 1:
++            result = add(result, point)
++        point = add(point, point)
++        k >>= 1
++    return result
++
++
++def check_key_pair(priv, point):
++    k = int.from_bytes(priv, "big")
++    if not 0 < k < P384_N:
++        fail("CA private key out of range")
++    x, y = p384_mul(k)
++    if x.to_bytes(P384_SIZE, "big") + y.to_bytes(P384_SIZE, "big") != point:
++        fail("CA private key does not match the CA certificate")
++
++
++def c_array(name, data):
++    lines = ["static const uint8_t %s[%d] = {" % (name, len(data))]
++    for i in range(0, len(data), 12):
++        chunk = ", ".join("0x%02x" % b for b in data[i:i + 12])
++        lines.append("\t%s," % chunk)
++    lines.append("};")
++    return "\n".join(lines)
++
++
++def main():
++    if len(sys.argv) != 4:
++        fail("usage: ftpm_ek_ca_gen.py <ca key> <ca cert> <output header>")
++    priv = load_private_key(sys.argv[1])
++    subject, point, ski = load_certificate(sys.argv[2])
++    check_key_pair(priv, point)
++
++    header = "\n".join([
++        "/* Generated by ftpm_ek_ca_gen.py, do not edit. */",
++        "#ifndef FTPM_EK_CA_H",
++        "#define FTPM_EK_CA_H",
++        "",
++        "#include <stdint.h>",
++        "",
++        c_array("ftpm_ek_ca_priv", priv),
++        c_array("ftpm_ek_ca_pub_x", point[:P384_SIZE]),
++        c_array("ftpm_ek_ca_pub_y", point[P384_SIZE:]),
++        c_array("ftpm_ek_ca_name", subject),
++        c_array("ftpm_ek_ca_key_id", ski),
++        "",
++        "#endif /* FTPM_EK_CA_H */",
++        "",
++    ])
++
++    out = sys.argv[3]
++    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
++    try:
++        if open(out).read() == header:
++            return
++    except OSError:
++        pass
++    with open(out, "w") as f:
++        f.write(header)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/deployments/ftpm/env/commonsp/ftpm_handoff.c b/deployments/ftpm/env/commonsp/ftpm_handoff.c
+new file mode 100644
+index 00000000..f26f590f
+--- /dev/null
++++ b/deployments/ftpm/env/commonsp/ftpm_handoff.c
+@@ -0,0 +1,211 @@
++// SPDX-License-Identifier: BSD-3-Clause
++/*
++ * Copyright (c) 2026, 3mdeb. All rights reserved.
++ *
++ * Platform services of the fTPM SP that come from the EL3 firmware through
++ * the handoff page (ftpm_handoff.h):
++ *  - the Endorsement Primary Seed (_plat__GetEPS(), MS_TPM_USE_PLATFORM_EPS),
++ *  - the entropy source of Mbed TLS (mbedtls_hardware_poll(), in place of a
++ *    platform TRNG driver): RNDR if the PE implements FEAT_RNG, else a
++ *    SHA-256 counter-mode generator seeded by EL3.
++ */
++
++#include <mbedtls/entropy.h>
++#include <mbedtls/sha256.h>
++#include <psa/crypto.h>
++#include <string.h>
++
++#include "ftpm_handoff.h"
++#include "service/crypto/backend/mbedcrypto/trng_adapter/trng_adapter.h"
++#include "trace.h"
++
++static volatile struct ftpm_handoff *handoff;
++
++static uint8_t eps[FTPM_HANDOFF_EPS_MAX];
++static uint32_t eps_size;
++
++static uint8_t entropy_seed[FTPM_HANDOFF_ENTROPY_SIZE];
++static uint64_t entropy_counter;
++static bool entropy_seeded;
++static bool use_rndr;
++
++/* The handoff page is device memory: byte and aligned word accesses only */
++static void copy_from_page(uint8_t *dst, volatile const uint8_t *src, size_t len)
++{
++	for (size_t i = 0; i < len; i++)
++		dst[i] = src[i];
++}
++
++static void copy_to_page(volatile uint8_t *dst, const uint8_t *src, size_t len)
++{
++	for (size_t i = 0; i < len; i++)
++		dst[i] = src[i];
++}
++
++static void clear_page(volatile uint8_t *dst, size_t len)
++{
++	for (size_t i = 0; i < len; i++)
++		dst[i] = 0;
++}
++
++bool ftpm_handoff_init(uintptr_t base, size_t size)
++{
++	uint32_t flags = 0;
++
++	if (!base || size < sizeof(struct ftpm_handoff))
++		return false;
++
++	handoff = (volatile struct ftpm_handoff *)base;
++
++	if (handoff->magic != FTPM_HANDOFF_MAGIC || handoff->version != FTPM_HANDOFF_VERSION) {
++		EMSG("No handoff from EL3 (magic 0x%x, version %u)", handoff->magic,
++		     handoff->version);
++		handoff = NULL;
++		return false;
++	}
++
++	flags = handoff->flags;
++
++	if ((flags & FTPM_HANDOFF_EPS) && handoff->eps_size > 0 &&
++	    handoff->eps_size <= FTPM_HANDOFF_EPS_MAX) {
++		eps_size = handoff->eps_size;
++		copy_from_page(eps, handoff->eps, eps_size);
++	}
++
++	if (flags & FTPM_HANDOFF_ENTROPY) {
++		copy_from_page(entropy_seed, handoff->entropy, sizeof(entropy_seed));
++		entropy_seeded = true;
++	}
++
++	use_rndr = (flags & FTPM_HANDOFF_RNDR) != 0;
++
++	/* The seeds are only for this SP: clear them in the page */
++	clear_page(handoff->eps, sizeof(handoff->eps));
++	clear_page(handoff->entropy, sizeof(handoff->entropy));
++	handoff->eps_size = 0;
++	handoff->flags = flags & ~(FTPM_HANDOFF_EPS | FTPM_HANDOFF_ENTROPY);
++
++	IMSG("Handoff from EL3: EPS %s, entropy %s%s", eps_size ? "given" : "not given",
++	     entropy_seeded ? "seed" : "none", use_rndr ? " and RNDR" : "");
++
++	return true;
++}
++
++void ftpm_handoff_report(const uint8_t *ek_public_sha256, const uint8_t *ak_public_sha256)
++{
++	uint32_t flags = 0;
++
++	if (!handoff)
++		return;
++
++	flags = handoff->flags & ~(FTPM_HANDOFF_EK_DIGEST | FTPM_HANDOFF_AK_DIGEST);
++
++	if (ek_public_sha256) {
++		copy_to_page(handoff->ek_public_sha256, ek_public_sha256,
++			     FTPM_HANDOFF_DIGEST_SIZE);
++		flags |= FTPM_HANDOFF_EK_DIGEST;
++	}
++
++	if (ak_public_sha256) {
++		copy_to_page(handoff->ak_public_sha256, ak_public_sha256,
++			     FTPM_HANDOFF_DIGEST_SIZE);
++		flags |= FTPM_HANDOFF_AK_DIGEST;
++	}
++
++	handoff->flags = flags | FTPM_HANDOFF_SP_DONE;
++}
++
++/*
++ * ms-tpm-20-ref with USE_PLATFORM_EPS: the seed of the next manufacture. It
++ * is used once, then cleared; without one the seed is random, as without
++ * USE_PLATFORM_EPS.
++ */
++void _plat__GetEPS(uint16_t size, uint8_t *endorsementSeed)
++{
++	if (eps_size >= size) {
++		memcpy(endorsementSeed, eps, size);
++		IMSG("Endorsement Primary Seed from the platform");
++	} else {
++		EMSG("No platform Endorsement Primary Seed of %u bytes, using a random one", size);
++		(void)psa_crypto_init();
++		if (psa_generate_random(endorsementSeed, size) != PSA_SUCCESS)
++			memset(endorsementSeed, 0, size);
++	}
++
++	memset(eps, 0, sizeof(eps));
++	eps_size = 0;
++}
++
++/* RNDR (FEAT_RNG), readable at EL0. Returns false when it has no entropy. */
++static bool rndr(uint64_t *val)
++{
++	uint64_t ok = 0;
++
++	__asm__ volatile("mrs	%0, s3_3_c2_c4_0\n"
++			 "cset	%1, ne\n"
++			 : "=r"(*val), "=r"(ok)
++			 :
++			 : "cc");
++	return ok != 0;
++}
++
++int trng_adapter_init(int instance)
++{
++	(void)instance;
++
++	if (!use_rndr && !entropy_seeded) {
++		EMSG("No entropy source: no RNDR and no seed from EL3");
++		return PSA_ERROR_INSUFFICIENT_ENTROPY;
++	}
++
++	return PSA_SUCCESS;
++}
++
++void trng_adapter_deinit(void)
++{
++	memset(entropy_seed, 0, sizeof(entropy_seed));
++	entropy_seeded = false;
++	use_rndr = false;
++}
++
++int mbedtls_hardware_poll(void *data, unsigned char *output, size_t len, size_t *olen)
++{
++	size_t done = 0;
++
++	(void)data;
++	*olen = 0;
++
++	while (use_rndr && done < len) {
++		uint64_t val = 0;
++		size_t n = len - done < sizeof(val) ? len - done : sizeof(val);
++
++		if (!rndr(&val))
++			break;
++
++		memcpy(output + done, &val, n);
++		done += n;
++	}
++
++	/* SHA-256(seed || counter) blocks for the rest */
++	while (entropy_seeded && done < len) {
++		uint8_t in[FTPM_HANDOFF_ENTROPY_SIZE + sizeof(entropy_counter)];
++		uint8_t block[32];
++		size_t n = len - done < sizeof(block) ? len - done : sizeof(block);
++
++		memcpy(in, entropy_seed, sizeof(entropy_seed));
++		memcpy(in + sizeof(entropy_seed), &entropy_counter, sizeof(entropy_counter));
++		entropy_counter++;
++
++		if (mbedtls_sha256(in, sizeof(in), block, 0) != 0)
++			break;
++
++		memcpy(output + done, block, n);
++		done += n;
++		memset(block, 0, sizeof(block));
++		memset(in, 0, sizeof(in));
++	}
++
++	*olen = done;
++
++	return done ? 0 : MBEDTLS_ERR_ENTROPY_SOURCE_FAILED;
++}
+diff --git a/deployments/ftpm/env/commonsp/ftpm_handoff.h b/deployments/ftpm/env/commonsp/ftpm_handoff.h
+new file mode 100644
+index 00000000..f6786d39
+--- /dev/null
++++ b/deployments/ftpm/env/commonsp/ftpm_handoff.h
+@@ -0,0 +1,76 @@
++/* SPDX-License-Identifier: BSD-3-Clause */
++/*
++ * Copyright (c) 2026, 3mdeb. All rights reserved.
++ */
++
++#ifndef FTPM_HANDOFF_H
++#define FTPM_HANDOFF_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/*
++ * Handoff page between the EL3 firmware and the fTPM SP (secure memory, the
++ * "tpm-handoff" device region of the SP manifest).
++ *
++ * Before the SPMC boots, EL3 writes:
++ *  - the Endorsement Primary Seed of the TPM, e.g. derived from a device
++ *    unique key, so the EK is the same on every boot (FTPM_HANDOFF_EPS),
++ *  - an entropy seed for the random number generator of the SP, which cannot
++ *    reach a TRNG (FTPM_HANDOFF_ENTROPY), and whether the PE implements
++ *    FEAT_RNG, which the SP cannot read from S-EL0 (FTPM_HANDOFF_RNDR).
++ * The SP takes them during its initialisation and clears them.
++ *
++ * At the end of its initialisation the SP writes the SHA-256 of the
++ * TPMT_PUBLIC of the EK and of the AK it provisioned, for EL3 to measure into
++ * the platform root of trust, and sets FTPM_HANDOFF_SP_DONE.
++ *
++ * Keep in sync with the EL3 firmware (TF-A rdv3_tpm_sp.h).
++ */
++#define FTPM_HANDOFF_MAGIC		UINT32_C(0x464f4854)	/* "THOF" */
++#define FTPM_HANDOFF_VERSION		UINT32_C(1)
++
++/* Set by EL3 */
++#define FTPM_HANDOFF_EPS		(UINT32_C(1) << 0)
++#define FTPM_HANDOFF_ENTROPY		(UINT32_C(1) << 1)
++#define FTPM_HANDOFF_RNDR		(UINT32_C(1) << 2)
++/* Set by the SP */
++#define FTPM_HANDOFF_EK_DIGEST		(UINT32_C(1) << 16)
++#define FTPM_HANDOFF_AK_DIGEST		(UINT32_C(1) << 17)
++#define FTPM_HANDOFF_SP_DONE		(UINT32_C(1) << 31)
++
++#define FTPM_HANDOFF_EPS_MAX		64U
++#define FTPM_HANDOFF_ENTROPY_SIZE	64U
++#define FTPM_HANDOFF_DIGEST_SIZE	32U
++
++struct ftpm_handoff {
++	uint32_t magic;
++	uint32_t version;
++	uint32_t flags;
++	uint32_t eps_size;
++	uint8_t eps[FTPM_HANDOFF_EPS_MAX];
++	uint8_t entropy[FTPM_HANDOFF_ENTROPY_SIZE];
++	uint8_t ek_public_sha256[FTPM_HANDOFF_DIGEST_SIZE];
++	uint8_t ak_public_sha256[FTPM_HANDOFF_DIGEST_SIZE];
++};
++
++/*
++ * Take the EPS and the entropy seed from the handoff page at base (mapped
++ * from the SP manifest), and clear them in the page. Returns false if the
++ * page does not hold a handoff of the expected version.
++ */
++bool ftpm_handoff_init(uintptr_t base, size_t size);
++
++/* Report the SHA-256 of the EK and AK public areas (NULL: none) to EL3 */
++void ftpm_handoff_report(const uint8_t *ek_public_sha256, const uint8_t *ak_public_sha256);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* FTPM_HANDOFF_H */
+diff --git a/deployments/ftpm/env/commonsp/ftpm_sp.c b/deployments/ftpm/env/commonsp/ftpm_sp.c
+index 733eb920..a2b23d78 100644
+--- a/deployments/ftpm/env/commonsp/ftpm_sp.c
++++ b/deployments/ftpm/env/commonsp/ftpm_sp.c
+@@ -28,8 +28,31 @@
+ 
+ #include "ftpm_sp.h"
+ 
++#if CFG_FTPM_HANDOFF
++#include "ftpm_handoff.h"
++#endif
++#if CFG_FTPM_VOLATILE_NV
++#include "ftpm_volatile_nv.h"
++#endif
++#if CFG_FTPM_EK_CERT
++#include "ftpm_ek.h"
++#endif
++
+ #define CONFIG_NAME_TPM_CRB_NS_REGION "tpm-crb-ns"
+ #define CONFIG_NAME_TPM_CRB_S_REGION "tpm-crb-s"
++#define CONFIG_NAME_TPM_HANDOFF_REGION "tpm-handoff"
++
++/* Highest locality of the normal world endpoints */
++#ifndef CFG_FTPM_MAX_LOCALITY
++#define CFG_FTPM_MAX_LOCALITY 3
++#endif
++
++#if CFG_FTPM_EK_CERT && !CFG_FTPM_DEFER_STARTUP
++#error "CFG_FTPM_EK_CERT needs CFG_FTPM_DEFER_STARTUP"
++#endif
++#if CFG_REPLAY_EVENT_LOG && CFG_FTPM_DEFER_STARTUP
++#error "CFG_REPLAY_EVENT_LOG needs a started TPM, not CFG_FTPM_DEFER_STARTUP"
++#endif
+ 
+ static uint8_t tx_buffer[4096] __aligned(4096);
+ static uint8_t rx_buffer[4096] __aligned(4096);
+@@ -60,6 +83,12 @@ void __noreturn sp_main(union ffa_boot_info *boot_info)
+ 	struct tpm_crb_ffa_ep rpc_endpoint = { 0 };
+ 	struct rpc_service_interface *service_iface = NULL;
+ 	struct storage_backend *storage_backend = NULL;
++#if CFG_FTPM_HANDOFF
++	struct device_region tpm_handoff_region = { 0 };
++#endif
++#if CFG_FTPM_VOLATILE_NV
++	static struct ftpm_volatile_nv volatile_nv;
++#endif
+ 	psa_status_t status = PSA_ERROR_GENERIC_ERROR;
+ 	sp_result sp_res = SP_RESULT_INTERNAL_ERROR;
+ 	struct sp_msg resp_msg = { 0 };
+@@ -107,8 +136,25 @@ void __noreturn sp_main(union ffa_boot_info *boot_info)
+ 	DMSG("Found TPM CRB S careveout with address: 0x%lx, size: %ld",
+ 		tpm_crb_s_region.base_addr, tpm_crb_s_region.io_region_size);
+ 
++#if CFG_FTPM_HANDOFF
++	/* EPS and entropy from the EL3 firmware, before the TPM manufacture */
++	if (!config_store_query(CONFIG_CLASSIFIER_DEVICE_REGION, CONFIG_NAME_TPM_HANDOFF_REGION, 0,
++				&tpm_handoff_region, sizeof(tpm_handoff_region))) {
++		EMSG(CONFIG_NAME_TPM_HANDOFF_REGION " is not set in SP configuration");
++		goto fatal_error;
++	}
++
++	if (!ftpm_handoff_init(tpm_handoff_region.base_addr, tpm_handoff_region.io_region_size))
++		EMSG("No handoff from the EL3 firmware");
++#endif
++
++#if CFG_FTPM_VOLATILE_NV
++	/* No secure storage: the NV image lives in RAM for this boot */
++	storage_backend = ftpm_volatile_nv_init(&volatile_nv);
++#else
+ 	/* Create a storage backend for persistent key storage - prefer PS */
+ 	storage_backend = storage_factory_create(storage_factory_security_class_PROTECTED);
++#endif
+ 	if (!storage_backend) {
+ 		EMSG("Failed to create storage factory");
+ 		goto fatal_error;
+@@ -127,10 +173,49 @@ void __noreturn sp_main(union ffa_boot_info *boot_info)
+ 		goto fatal_error;
+ 	}
+ 
++#if CFG_FTPM_DEFER_STARTUP
++	/*
++	 * Leave TPM2_Startup to the normal world firmware, which measures its
++	 * boot into the TPM: only manufacture and power on the TPM here.
++	 */
++	if (!ms_tpm_backend_power_on()) {
++		EMSG("ms_tpm backend power on failed");
++		goto fatal_error;
++	}
++
++#if CFG_FTPM_EK_CERT
++	/*
++	 * Starts and shuts the TPM down. A failure leaves the TPM usable,
++	 * without an EK certificate or an AK.
++	 */
++	if (ftpm_provision_ek() != 0)
++		EMSG("EK certificate and AK provisioning failed");
++
++	/* The normal world still gets an unstarted TPM */
++	ms_tpm_backend_reset();
++#endif
++#else
+ 	if (!ms_tpm_backend_init()) {
+ 		EMSG("ms_tpm backend init failed");
+ 		goto fatal_error;
+ 	}
++#endif
++
++#if CFG_FTPM_HANDOFF
++	{
++#if CFG_FTPM_EK_CERT
++		uint8_t ek_digest[FTPM_HANDOFF_DIGEST_SIZE];
++		uint8_t ak_digest[FTPM_HANDOFF_DIGEST_SIZE];
++		bool ek_valid = ftpm_ek_public_sha256(ek_digest) == 0;
++		bool ak_valid = ftpm_ak_public_sha256(ak_digest) == 0;
++
++		/* For the EL3 firmware to measure into the platform root of trust */
++		ftpm_handoff_report(ek_valid ? ek_digest : NULL, ak_valid ? ak_digest : NULL);
++#else
++		ftpm_handoff_report(NULL, NULL);
++#endif
++	}
++#endif
+ 
+ #if CFG_REPLAY_EVENT_LOG
+ 	if (SP_RESULT_INTERNAL_ERROR == init_event_log(boot_info)) {
+@@ -148,6 +233,19 @@ void __noreturn sp_main(union ffa_boot_info *boot_info)
+ 		goto fatal_error;
+ 	}
+ 
++	/*
++	 * Locality 4 only for the D-CRTM endpoint (e.g. an SPMD logical
++	 * partition of the EL3 firmware), if any.
++	 */
++#ifdef CFG_FTPM_DRTM_ENDPOINT_ID
++	tpm_provider_set_locality_policy(&service_provider, CFG_FTPM_MAX_LOCALITY, true,
++					 CFG_FTPM_DRTM_ENDPOINT_ID);
++	IMSG("Locality 4 for endpoint 0x%x, localities 0-%u for the others",
++	     CFG_FTPM_DRTM_ENDPOINT_ID, CFG_FTPM_MAX_LOCALITY);
++#else
++	tpm_provider_set_locality_policy(&service_provider, CFG_FTPM_MAX_LOCALITY, false, 0);
++#endif
++
+ 	if (!tpm_crb_ffa_endpoint_init(&rpc_endpoint)) {
+ 		EMSG("Failed to initialize RPC endpoint");
+ 		goto fatal_error;
+diff --git a/deployments/ftpm/env/commonsp/ftpm_sp.cmake b/deployments/ftpm/env/commonsp/ftpm_sp.cmake
+index 97f4f3fa..9d610cc3 100644
+--- a/deployments/ftpm/env/commonsp/ftpm_sp.cmake
++++ b/deployments/ftpm/env/commonsp/ftpm_sp.cmake
+@@ -33,4 +33,75 @@ set(CFG_REPLAY_EVENT_LOG True CACHE BOOL "Replay TPM Event Log into PCR register
+ 
+ if(CFG_REPLAY_EVENT_LOG)
+ 	set_property(SOURCE ${CMAKE_CURRENT_LIST_DIR}/ftpm_sp.c APPEND PROPERTY COMPILE_DEFINITIONS PRIVATE CFG_REPLAY_EVENT_LOG=1)
+-endif()
+\ No newline at end of file
++endif()
++
++#-------------------------------------------------------------------------------
++#  Platform integration options
++#
++#-------------------------------------------------------------------------------
++set(CFG_FTPM_HANDOFF OFF CACHE BOOL
++	"Take the EPS and the entropy from the EL3 firmware (tpm-handoff device region), report the EK and AK digests to it")
++set(CFG_FTPM_VOLATILE_NV OFF CACHE BOOL
++	"Keep the TPM NV in RAM only, for platforms without a secure storage SP")
++set(CFG_FTPM_DEFER_STARTUP OFF CACHE BOOL
++	"Leave TPM2_Startup to the normal world firmware")
++set(CFG_FTPM_MAX_LOCALITY "3" CACHE STRING
++	"Highest TPM locality (0-3) of the normal world endpoints")
++set(CFG_FTPM_DRTM_ENDPOINT_ID "" CACHE STRING
++	"FF-A ID of the D-CRTM endpoint, the only one allowed locality 4 (none if empty)")
++set(CFG_FTPM_EK_CA_KEY "" CACHE FILEPATH
++	"ECC P-384 CA key (PEM) of the EK certificate the SP provisions (none if empty)")
++set(CFG_FTPM_EK_CA_CERT "" CACHE FILEPATH
++	"Certificate of CFG_FTPM_EK_CA_KEY (PEM or DER)")
++
++set(_ftpm_sp_defs CFG_FTPM_MAX_LOCALITY=${CFG_FTPM_MAX_LOCALITY})
++
++if(CFG_FTPM_DRTM_ENDPOINT_ID)
++	list(APPEND _ftpm_sp_defs CFG_FTPM_DRTM_ENDPOINT_ID=${CFG_FTPM_DRTM_ENDPOINT_ID})
++endif()
++
++if(CFG_FTPM_HANDOFF)
++	list(APPEND _ftpm_sp_defs CFG_FTPM_HANDOFF=1)
++	# Also the Mbed TLS entropy source, in place of a platform TRNG driver
++	target_sources(ftpm PRIVATE ${CMAKE_CURRENT_LIST_DIR}/ftpm_handoff.c)
++endif()
++
++if(CFG_FTPM_VOLATILE_NV)
++	list(APPEND _ftpm_sp_defs CFG_FTPM_VOLATILE_NV=1)
++	target_sources(ftpm PRIVATE ${CMAKE_CURRENT_LIST_DIR}/ftpm_volatile_nv.c)
++endif()
++
++if(CFG_FTPM_DEFER_STARTUP)
++	list(APPEND _ftpm_sp_defs CFG_FTPM_DEFER_STARTUP=1)
++	if(CFG_REPLAY_EVENT_LOG)
++		message(FATAL_ERROR "CFG_REPLAY_EVENT_LOG needs a started TPM: disable CFG_FTPM_DEFER_STARTUP")
++	endif()
++endif()
++
++if(CFG_FTPM_EK_CA_KEY OR CFG_FTPM_EK_CA_CERT)
++	if(NOT CFG_FTPM_EK_CA_KEY OR NOT CFG_FTPM_EK_CA_CERT)
++		message(FATAL_ERROR "Set both CFG_FTPM_EK_CA_KEY and CFG_FTPM_EK_CA_CERT")
++	endif()
++	if(NOT CFG_FTPM_DEFER_STARTUP)
++		message(FATAL_ERROR "The EK certificate provisioning needs CFG_FTPM_DEFER_STARTUP")
++	endif()
++
++	find_package(Python3 REQUIRED COMPONENTS Interpreter)
++	set(_ftpm_ek_ca_dir ${CMAKE_CURRENT_BINARY_DIR}/ftpm_ek_ca)
++	add_custom_command(
++		OUTPUT ${_ftpm_ek_ca_dir}/ftpm_ek_ca.h
++		COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/ftpm_ek_ca_gen.py
++			${CFG_FTPM_EK_CA_KEY} ${CFG_FTPM_EK_CA_CERT} ${_ftpm_ek_ca_dir}/ftpm_ek_ca.h
++		DEPENDS ${CMAKE_CURRENT_LIST_DIR}/ftpm_ek_ca_gen.py ${CFG_FTPM_EK_CA_KEY}
++			${CFG_FTPM_EK_CA_CERT}
++		COMMENT "Generating the EK CA header from ${CFG_FTPM_EK_CA_CERT}"
++	)
++	target_sources(ftpm PRIVATE
++		${CMAKE_CURRENT_LIST_DIR}/ftpm_ek.c
++		${_ftpm_ek_ca_dir}/ftpm_ek_ca.h
++	)
++	target_include_directories(ftpm PRIVATE ${_ftpm_ek_ca_dir})
++	list(APPEND _ftpm_sp_defs CFG_FTPM_EK_CERT=1)
++endif()
++
++set_property(SOURCE ${CMAKE_CURRENT_LIST_DIR}/ftpm_sp.c APPEND PROPERTY COMPILE_DEFINITIONS ${_ftpm_sp_defs})
+diff --git a/deployments/ftpm/env/commonsp/ftpm_volatile_nv.c b/deployments/ftpm/env/commonsp/ftpm_volatile_nv.c
+new file mode 100644
+index 00000000..02b730b7
+--- /dev/null
++++ b/deployments/ftpm/env/commonsp/ftpm_volatile_nv.c
+@@ -0,0 +1,115 @@
++// SPDX-License-Identifier: BSD-3-Clause
++/*
++ * Copyright (c) 2026, 3mdeb. All rights reserved.
++ *
++ * Storage backend for a TPM whose NV is volatile: the platform has no
++ * secure storage partition the fTPM SP could use. The ms-tpm-20-ref PSA port
++ * keeps the whole NV image in RAM (s_NV) and only writes it to protected
++ * storage on commit, so the RAM copy is the NV and this backend only accepts
++ * the writes. The NV is empty on every boot: the TPM is manufactured on every
++ * boot and creates its seeds again (see MS_TPM_USE_PLATFORM_EPS for an EK
++ * that survives it).
++ */
++
++#include <protocols/service/psa/packed-c/status.h>
++#include <stddef.h>
++
++#include "ftpm_volatile_nv.h"
++
++static psa_status_t volatile_nv_set(void *context, uint32_t client_id, uint64_t uid,
++				    size_t data_length, const void *p_data, uint32_t create_flags)
++{
++	(void)context;
++	(void)client_id;
++	(void)uid;
++	(void)data_length;
++	(void)p_data;
++	(void)create_flags;
++
++	return PSA_SUCCESS;
++}
++
++static psa_status_t volatile_nv_get(void *context, uint32_t client_id, uint64_t uid,
++				    size_t data_offset, size_t data_size, void *p_data,
++				    size_t *p_data_length)
++{
++	(void)context;
++	(void)client_id;
++	(void)uid;
++	(void)data_offset;
++	(void)data_size;
++	(void)p_data;
++
++	*p_data_length = 0;
++
++	/* Nothing survives a boot: the TPM manufactures a new NV image */
++	return PSA_ERROR_DOES_NOT_EXIST;
++}
++
++static psa_status_t volatile_nv_get_info(void *context, uint32_t client_id, uint64_t uid,
++					 struct psa_storage_info_t *p_info)
++{
++	(void)context;
++	(void)client_id;
++	(void)uid;
++	(void)p_info;
++
++	return PSA_ERROR_DOES_NOT_EXIST;
++}
++
++static psa_status_t volatile_nv_remove(void *context, uint32_t client_id, uint64_t uid)
++{
++	(void)context;
++	(void)client_id;
++	(void)uid;
++
++	return PSA_SUCCESS;
++}
++
++static psa_status_t volatile_nv_create(void *context, uint32_t client_id, uint64_t uid,
++				       size_t capacity, uint32_t create_flags)
++{
++	(void)context;
++	(void)client_id;
++	(void)uid;
++	(void)capacity;
++	(void)create_flags;
++
++	return PSA_SUCCESS;
++}
++
++static psa_status_t volatile_nv_set_extended(void *context, uint32_t client_id, uint64_t uid,
++					     size_t data_offset, size_t data_length,
++					     const void *p_data)
++{
++	(void)context;
++	(void)client_id;
++	(void)uid;
++	(void)data_offset;
++	(void)data_length;
++	(void)p_data;
++
++	return PSA_SUCCESS;
++}
++
++static uint32_t volatile_nv_get_support(void *context, uint32_t client_id)
++{
++	(void)context;
++	(void)client_id;
++
++	return 0;
++}
++
++struct storage_backend *ftpm_volatile_nv_init(struct ftpm_volatile_nv *context)
++{
++	static const struct storage_backend_interface interface = {
++		volatile_nv_set,	volatile_nv_get,	  volatile_nv_get_info,
++		volatile_nv_remove,	volatile_nv_create,	  volatile_nv_set_extended,
++		volatile_nv_get_support
++	};
++
++	context->backend.context = context;
++	context->backend.interface = &interface;
++
++	return &context->backend;
++}
+diff --git a/deployments/ftpm/env/commonsp/ftpm_volatile_nv.h b/deployments/ftpm/env/commonsp/ftpm_volatile_nv.h
+new file mode 100644
+index 00000000..354e2321
+--- /dev/null
++++ b/deployments/ftpm/env/commonsp/ftpm_volatile_nv.h
+@@ -0,0 +1,26 @@
++/* SPDX-License-Identifier: BSD-3-Clause */
++/*
++ * Copyright (c) 2026, 3mdeb. All rights reserved.
++ */
++
++#ifndef FTPM_VOLATILE_NV_H
++#define FTPM_VOLATILE_NV_H
++
++#include "service/secure_storage/backend/storage_backend.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++struct ftpm_volatile_nv {
++	struct storage_backend backend;
++};
++
++/* A storage backend for the TPM NV image that keeps nothing across boots */
++struct storage_backend *ftpm_volatile_nv_init(struct ftpm_volatile_nv *context);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* FTPM_VOLATILE_NV_H */
+diff --git a/deployments/ftpm/infra/ms_tpm_backend.cmake b/deployments/ftpm/infra/ms_tpm_backend.cmake
+index b1b1073c..5c6e8756 100644
+--- a/deployments/ftpm/infra/ms_tpm_backend.cmake
++++ b/deployments/ftpm/infra/ms_tpm_backend.cmake
+@@ -12,7 +12,6 @@ add_components(TARGET "ftpm"
+ 		"components/rpc/ts_rpc/common"
+ 		"components/rpc/ts_rpc/caller/sp"
+ 		"components/service/common/client"
+-		"components/service/crypto/backend/mbedcrypto/trng_adapter/platform"
+ 		"components/service/locator"
+ 		"components/service/locator/interface"
+ 		"components/service/locator/sp"
+@@ -25,6 +24,15 @@ add_components(TARGET "ftpm"
+ 		"components/service/tpm/backend/ms_tpm"
+ )
+ 
++# With CFG_FTPM_HANDOFF the entropy comes from the EL3 firmware (ftpm_handoff.c)
++if(NOT CFG_FTPM_HANDOFF)
++	add_components(TARGET "ftpm"
++		BASE_DIR ${TS_ROOT}
++		COMPONENTS
++			"components/service/crypto/backend/mbedcrypto/trng_adapter/platform"
++	)
++endif()
++
+ #-------------------------------------------------------------------------------
+ #  This infrastructure depends on platform specific drivers
+ #
+-- 
+2.55.0
+

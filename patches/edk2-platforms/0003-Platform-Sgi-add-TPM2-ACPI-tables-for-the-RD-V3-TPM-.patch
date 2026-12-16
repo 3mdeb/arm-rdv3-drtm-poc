@@ -1,34 +1,40 @@
-From 46e921f26a5c76a19aa5e0f2bddc32dc22559075 Mon Sep 17 00:00:00 2001
+From e20e3be862c7bc29f5dffd68c29bae70d189b5a8 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
-Date: Fri, 2 Oct 2026 12:20:21 +0200
-Subject: [PATCH 3/4] Platform/Sgi: add TPM2 ACPI tables for the RD-V3 EL3 fTPM
+Date: Wed, 16 Dec 2026 11:15:26 +0100
+Subject: [PATCH 3/4] Platform/Sgi: add TPM2 ACPI tables for the RD-V3 TPM
+ secure partition
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
-TPM2 table with the Arm SMC start method (11) and an MSFT0101 device
-for the CRB of the TF-A EL3 firmware TPM.
+TPM2 table with the Arm FF-A start method (15, Arm DEN0138) and the
+partition ID of the TPM SP, and an MSFT0101 device for the CRBs of
+localities 0-3 of the TF-A TPM secure partition. Linux binds its
+tpm_crb driver to the device and reaches the SP with tpm_crb_ffa.
 
 Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
 ---
  .../ARM/SgiPkg/AcpiTables/RdV3/SsdtTpm.asl    | 40 ++++++++++
- Platform/ARM/SgiPkg/AcpiTables/RdV3/Tpm2.aslc | 53 ++++++++++++
- .../AcpiTables/RdV3AcpiTablesEl3Ftpm.inf      | 80 +++++++++++++++++++
- 3 files changed, 173 insertions(+)
+ Platform/ARM/SgiPkg/AcpiTables/RdV3/Tpm2.aslc | 65 +++++++++++++++
+ .../SgiPkg/AcpiTables/RdV3AcpiTablesTpmSp.inf | 80 +++++++++++++++++++
+ 3 files changed, 185 insertions(+)
  create mode 100644 Platform/ARM/SgiPkg/AcpiTables/RdV3/SsdtTpm.asl
  create mode 100644 Platform/ARM/SgiPkg/AcpiTables/RdV3/Tpm2.aslc
- create mode 100644 Platform/ARM/SgiPkg/AcpiTables/RdV3AcpiTablesEl3Ftpm.inf
+ create mode 100644 Platform/ARM/SgiPkg/AcpiTables/RdV3AcpiTablesTpmSp.inf
 
 diff --git a/Platform/ARM/SgiPkg/AcpiTables/RdV3/SsdtTpm.asl b/Platform/ARM/SgiPkg/AcpiTables/RdV3/SsdtTpm.asl
 new file mode 100644
-index 00000000..79d35205
+index 00000000..fd6ef9eb
 --- /dev/null
 +++ b/Platform/ARM/SgiPkg/AcpiTables/RdV3/SsdtTpm.asl
 @@ -0,0 +1,40 @@
 +/** @file
-+  Secondary System Description Table (SSDT) for the EL3 firmware TPM
++  Secondary System Description Table (SSDT) for the TPM secure partition
 +
 +  The OS TPM CRB driver binds to this device and maps its control area and
 +  command/response buffer from the resources described here.
 +
-+  Copyright (c) 2025, 3mdeb. All rights reserved.
++  Copyright (c) 2025-2026, 3mdeb. All rights reserved.
 +
 +  SPDX-License-Identifier: BSD-2-Clause-Patent
 +
@@ -37,7 +43,7 @@ index 00000000..79d35205
 +**/
 +
 +#include "SgiAcpiHeader.h"
-+#include "RdV3El3Ftpm.h"
++#include "RdV3TpmSp.h"
 +
 +DefinitionBlock ("SsdtTpm.aml", "SSDT", 2, "ARMLTD", "ARMSGI",
 +                 EFI_ACPI_ARM_OEM_REVISION) {
@@ -46,13 +52,13 @@ index 00000000..79d35205
 +      Name (_HID, "MSFT0101")
 +      Name (_CID, "MSFT0101")
 +      Name (_UID, 0)
-+      Name (_STR, Unicode ("EL3 firmware TPM 2.0"))
++      Name (_STR, Unicode ("TPM 2.0 secure partition"))
 +
 +      Name (_CRS, ResourceTemplate () {
 +        Memory32Fixed (
 +          ReadWrite,
-+          RDV3_EL3_FTPM_CRB_BASE,
-+          RDV3_EL3_FTPM_CRB_SIZE
++          RDV3_TPM_SP_CRB_BASE,
++          RDV3_TPM_SP_CRB_SIZE
 +        )
 +      })
 +
@@ -64,17 +70,17 @@ index 00000000..79d35205
 +}
 diff --git a/Platform/ARM/SgiPkg/AcpiTables/RdV3/Tpm2.aslc b/Platform/ARM/SgiPkg/AcpiTables/RdV3/Tpm2.aslc
 new file mode 100644
-index 00000000..58683b42
+index 00000000..11d6a76b
 --- /dev/null
 +++ b/Platform/ARM/SgiPkg/AcpiTables/RdV3/Tpm2.aslc
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,65 @@
 +/** @file
 +  Trusted Platform Module 2 Table (TPM2)
 +
-+  Describes the EL3 firmware TPM, reached through the Command Response Buffer
-+  interface with the Arm SMC start method.
++  Describes the TPM secure partition, reached through the Command Response
++  Buffer interface with the Arm FF-A start method (Arm DEN0138).
 +
-+  Copyright (c) 2025, 3mdeb. All rights reserved.
++  Copyright (c) 2025-2026, 3mdeb. All rights reserved.
 +
 +  SPDX-License-Identifier: BSD-2-Clause-Patent
 +
@@ -85,13 +91,26 @@ index 00000000..58683b42
 +#include <IndustryStandard/Tpm2Acpi.h>
 +#include <Library/AcpiLib.h>
 +#include "SgiAcpiHeader.h"
-+#include "RdV3El3Ftpm.h"
++#include "RdV3TpmSp.h"
++
++//
++// Start method 15 and its parameters (TCG ACPI Specification 1.4, Arm
++// DEN0138), not in this MdePkg yet
++//
++#define RDV3_TPM2_START_METHOD_CRB_WITH_FFA  15
 +
 +#pragma pack (1)
 +
 +typedef struct {
-+  EFI_TPM2_ACPI_TABLE                                       Table;
-+  EFI_TPM2_ACPI_START_METHOD_SPECIFIC_PARAMETERS_ARM_SMC    SmcParams;
++  UINT8     Flags;
++  UINT8     Attributes;
++  UINT16    PartitionId;
++  UINT8     Reserved[8];
++} RDV3_TPM2_START_METHOD_PARAMETERS_FFA;
++
++typedef struct {
++  EFI_TPM2_ACPI_TABLE                       Table;
++  RDV3_TPM2_START_METHOD_PARAMETERS_FFA     FfaParams;
 +} RDV3_TPM2_ACPI_TABLE;
 +
 +#pragma pack ()
@@ -104,15 +123,14 @@ index 00000000..58683b42
 +      EFI_TPM2_ACPI_TABLE_REVISION_4
 +    ),
 +    0,                                          // PlatformClass: client
-+    RDV3_EL3_FTPM_CRB_BASE + RDV3_EL3_FTPM_CRB_CTRL_OFFSET,
-+    EFI_TPM2_ACPI_TABLE_START_METHOD_COMMAND_RESPONSE_BUFFER_INTERFACE_WITH_SMC
++    RDV3_TPM_SP_CRB_BASE + RDV3_TPM_SP_CRB_CTRL_OFFSET,
++    RDV3_TPM2_START_METHOD_CRB_WITH_FFA
 +  },
 +  {
-+    0,                                          // No interrupt, polled
-+    0,                                          // Flags
-+    0,                                          // OperationFlags
-+    { 0, 0 },                                   // Reserved
-+    RDV3_EL3_FTPM_SMC_FUNCTION_ID
++    0,                                          // Flags: no notifications
++    0,                                          // Attributes: direct messages
++    RDV3_TPM_SP_PARTITION_ID,
++    { 0 }                                       // Reserved
 +  }
 +};
 +
@@ -121,11 +139,11 @@ index 00000000..58683b42
 +// data structure from the executable
 +//
 +VOID* CONST ReferenceAcpiTable = &Tpm2;
-diff --git a/Platform/ARM/SgiPkg/AcpiTables/RdV3AcpiTablesEl3Ftpm.inf b/Platform/ARM/SgiPkg/AcpiTables/RdV3AcpiTablesEl3Ftpm.inf
+diff --git a/Platform/ARM/SgiPkg/AcpiTables/RdV3AcpiTablesTpmSp.inf b/Platform/ARM/SgiPkg/AcpiTables/RdV3AcpiTablesTpmSp.inf
 new file mode 100644
-index 00000000..90ff9991
+index 00000000..66b8b0fb
 --- /dev/null
-+++ b/Platform/ARM/SgiPkg/AcpiTables/RdV3AcpiTablesEl3Ftpm.inf
++++ b/Platform/ARM/SgiPkg/AcpiTables/RdV3AcpiTablesTpmSp.inf
 @@ -0,0 +1,80 @@
 +## @file
 +#  ACPI table data and ASL sources required to boot the platform.
@@ -138,7 +156,7 @@ index 00000000..90ff9991
 +
 +[Defines]
 +  INF_VERSION                    = 0x0001001A
-+  BASE_NAME                      = RdV3AcpiTablesEl3Ftpm
++  BASE_NAME                      = RdV3AcpiTablesTpmSp
 +  FILE_GUID                      = c712719a-0aaf-438c-9cdd-35ab4d60207d  # gArmSgiAcpiTablesGuid
 +  MODULE_TYPE                    = USER_DEFINED
 +  VERSION_STRING                 = 1.0
@@ -207,3 +225,6 @@ index 00000000..90ff9991
 +  gArmTokenSpaceGuid.PcdGicRedistributorsBase
 +  gArmTokenSpaceGuid.PcdGenericWatchdogControlBase
 +  gArmTokenSpaceGuid.PcdGenericWatchdogRefreshBase
+-- 
+2.55.0
+

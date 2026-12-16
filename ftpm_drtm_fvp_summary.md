@@ -1,5 +1,11 @@
 # fTPM + Arm DRTM on the RD-V3 FVP: PoC summary
 
+> **Historical.** This summary describes the first design, the firmware TPM
+> in TF-A BL31 (EL3) with ms-tpm-20-ref and wolfSSL. The PoC now uses the
+> Trusted Services fTPM secure partition under Hafnium, with locality 4 for
+> BL31's SPMD logical partition only; see `README.md`, "TPM secure
+> partition".
+
 Goal: run an Arm DRTM (DEN0113 1.1) dynamic launch of the Debian 13 kernel on
 the Neoverse RD-V3 FVP, measured into a TPM. There is no TPM on the FVP, so the
 PoC adds a firmware TPM first.

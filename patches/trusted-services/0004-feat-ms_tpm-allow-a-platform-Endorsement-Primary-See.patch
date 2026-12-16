@@ -1,0 +1,101 @@
+From 99fbee883cb0a9a98d19f2c0cdb4d48bc3fa0706 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 16 Dec 2026 10:52:19 +0100
+Subject: [PATCH 4/6] feat(ms_tpm): allow a platform Endorsement Primary Seed
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+ms-tpm-20-ref takes the Endorsement Primary Seed from _plat__GetEPS()
+when built with USE_PLATFORM_EPS, but the function has no prototype in
+the pinned version. Add a patch that declares it, and the
+MS_TPM_USE_PLATFORM_EPS option that builds ms_tpm with it: a deployment
+whose TPM is manufactured on every boot (volatile NV) can then give a
+seed derived from a device key, so its EK is the same on every boot.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ ...e-_plat__GetEPS-for-USE_PLATFORM_EPS.patch | 39 +++++++++++++++++++
+ external/ms_tpm/ms_tpm.cmake                  | 11 ++++++
+ 2 files changed, 50 insertions(+)
+ create mode 100644 external/ms_tpm/0004-Declare-_plat__GetEPS-for-USE_PLATFORM_EPS.patch
+
+diff --git a/external/ms_tpm/0004-Declare-_plat__GetEPS-for-USE_PLATFORM_EPS.patch b/external/ms_tpm/0004-Declare-_plat__GetEPS-for-USE_PLATFORM_EPS.patch
+new file mode 100644
+index 00000000..3895e7cc
+--- /dev/null
++++ b/external/ms_tpm/0004-Declare-_plat__GetEPS-for-USE_PLATFORM_EPS.patch
+@@ -0,0 +1,39 @@
++From e54938cecda5859d121e90ae7d692e3a0ce768ee Mon Sep 17 00:00:00 2001
++From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
++Date: Wed, 16 Dec 2026 10:52:02 +0100
++Subject: [PATCH 4/4] Declare _plat__GetEPS() for USE_PLATFORM_EPS
++MIME-Version: 1.0
++Content-Type: text/plain; charset=UTF-8
++Content-Transfer-Encoding: 8bit
++
++With USE_PLATFORM_EPS, HierarchyPreInstall_Init() takes the Endorsement
++Primary Seed from _plat__GetEPS(), which no header declared, so the
++build failed on the implicit declaration. Declare it in Platform_fp.h
++for the platform to implement.
++
++Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
++---
++ TPMCmd/Platform/include/prototypes/Platform_fp.h | 9 +++++++++
++ 1 file changed, 9 insertions(+)
++
++diff --git a/TPMCmd/Platform/include/prototypes/Platform_fp.h b/TPMCmd/Platform/include/prototypes/Platform_fp.h
++index a68ea19..ef6464e 100644
++--- a/TPMCmd/Platform/include/prototypes/Platform_fp.h
+++++ b/TPMCmd/Platform/include/prototypes/Platform_fp.h
++@@ -400,4 +400,13 @@ LIB_EXPORT uint32_t _plat__GetUnique(uint32_t which,   // authorities (0) or det
++                                      unsigned char* b  // output buffer
++ );
++ 
+++#if(defined USE_PLATFORM_EPS) && (USE_PLATFORM_EPS != NO)
+++//** _plat__GetEPS()
+++// This function gives the Endorsement Primary Seed to TPM_Manufacture(),
+++// which takes it in place of a random one. The platform fills 'size' bytes
+++// of 'endorsementSeed', e.g. with a value derived from a device unique key,
+++// so the EK is the same on every manufacture of the same device.
+++LIB_EXPORT void _plat__GetEPS(uint16_t size, uint8_t* endorsementSeed);
+++#endif
+++
++ #endif  // _PLATFORM_FP_H_
++-- 
++2.55.0
++
+diff --git a/external/ms_tpm/ms_tpm.cmake b/external/ms_tpm/ms_tpm.cmake
+index de8e6157..aef3c90d 100644
+--- a/external/ms_tpm/ms_tpm.cmake
++++ b/external/ms_tpm/ms_tpm.cmake
+@@ -30,8 +30,18 @@ set(TPM_EXTRA_INCLUDES
+ 	"${TS_ROOT}/components/service/secure_storage/include"
+ 	CACHE STRING "" FORCE)
+ 
++# Take the Endorsement Primary Seed from the platform (_plat__GetEPS()) instead
++# of the random number generator, e.g. for an EK that survives a manufacture.
++set(MS_TPM_USE_PLATFORM_EPS OFF CACHE BOOL "Take the EPS from _plat__GetEPS()")
++if (MS_TPM_USE_PLATFORM_EPS)
++	set(_ms_tpm_platform_eps USE_PLATFORM_EPS=1)
++else()
++	set(_ms_tpm_platform_eps "")
++endif()
++
+ set(TPM_EXTRA_DEFINITIONS
+ 	# TPM config
++	${_ms_tpm_platform_eps}
+ 	_ARM_
+ 	GCC
+ 	HASH_LIB=Mbed
+@@ -72,6 +82,7 @@ set(GIT_OPTIONS
+ 		COMMAND git am ${CMAKE_CURRENT_LIST_DIR}/0001-Add-MbedTLS-crypto-port.patch
+ 		COMMAND git am ${CMAKE_CURRENT_LIST_DIR}/0002-Add-PSA-platform-port.patch
+ 		COMMAND git am ${CMAKE_CURRENT_LIST_DIR}/0003-Add-CMake-support.patch
++		COMMAND git am ${CMAKE_CURRENT_LIST_DIR}/0004-Declare-_plat__GetEPS-for-USE_PLATFORM_EPS.patch
+ 		COMMAND git reset bf-am
+ )
+ 
+-- 
+2.55.0
+

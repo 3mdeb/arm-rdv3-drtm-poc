@@ -1,0 +1,286 @@
+From a2f1b2ee48106432c2b9c6e0e6db31da572ac839 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 16 Dec 2026 11:08:23 +0100
+Subject: [PATCH 33/34] feat(rdv3): derive the TPM SP endorsement seed from the
+ RSE HUK
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The TPM SP keeps its state in RAM and is manufactured on every cold boot.
+With a random Endorsement Primary Seed its EK, and the firmware AK, a
+primary of the endorsement hierarchy, would change on every boot, which
+a TPM's EK should not.
+
+ms-tpm-20-ref takes the EPS from _plat__GetEPS() with USE_PLATFORM_EPS,
+which the Trusted Services rdv3-sp deployment builds with; the SP takes
+the seed from the handoff page and falls back to a random seed without
+one.
+
+lib/psa gets rse_huk_derive(), a client of the key derivation functions
+of the RSE crypto service: HKDF-SHA256 of the RSE hardware unique key
+with a label. The RSE derives a subkey of the HUK for the caller's client
+ID first, so the result is unique to the device and to BL31, and the same
+on every boot. On RD-V3, BL31 derives the 64-byte EPS with the label
+"TF-A RD-V3 TPM SP EPS v1" once the AP-RSE comms are up and writes it to
+the handoff page before the SPMC boots the SP.
+
+The RSE has to allow the key derivation functions to the AP (drtm-poc
+TF-M patch 0001); without it the derivation fails and the SP takes a
+random seed.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ include/lib/psa/rse_crypto_defs.h             | 17 ++++
+ include/lib/psa/rse_key_derivation.h          | 25 +++++
+ lib/psa/rse_key_derivation.c                  | 95 +++++++++++++++++++
+ .../neoverse_rd/platform/rdv3/platform.mk     |  5 +-
+ .../platform/rdv3/rdv3_bl31_setup.c           | 39 +++++++-
+ 5 files changed, 179 insertions(+), 2 deletions(-)
+ create mode 100644 include/lib/psa/rse_key_derivation.h
+ create mode 100644 lib/psa/rse_key_derivation.c
+
+diff --git a/include/lib/psa/rse_crypto_defs.h b/include/lib/psa/rse_crypto_defs.h
+index 9e81f5c26..a38d489d9 100644
+--- a/include/lib/psa/rse_crypto_defs.h
++++ b/include/lib/psa/rse_crypto_defs.h
+@@ -14,6 +14,23 @@
+ /* Value identifying random number generating API */
+ #define RSE_CRYPTO_GENERATE_RANDOM_SID		(uint16_t)(0x100)
+ 
++/*
++ * Key derivation functions of the RSE crypto service (TF-M
++ * tfm_crypto_func_sid_t, group TFM_CRYPTO_GROUP_ID_KEY_DERIVATION)
++ */
++#define RSE_CRYPTO_KEY_DERIVATION_SETUP_SID		(uint16_t)(0x901)
++#define RSE_CRYPTO_KEY_DERIVATION_INPUT_BYTES_SID	(uint16_t)(0x904)
++#define RSE_CRYPTO_KEY_DERIVATION_INPUT_KEY_SID		(uint16_t)(0x905)
++#define RSE_CRYPTO_KEY_DERIVATION_OUTPUT_BYTES_SID	(uint16_t)(0x908)
++#define RSE_CRYPTO_KEY_DERIVATION_ABORT_SID		(uint16_t)(0x90A)
++
++/*
++ * TF-M builtin key ID of the RSE hardware unique key (TFM_BUILTIN_KEY_ID_HUK):
++ * an HKDF-SHA256 secret that never leaves the RSE. A caller only gets
++ * derivations from a subkey the RSE derives for its client ID.
++ */
++#define RSE_BUILTIN_KEY_ID_HUK		(psa_key_id_t)(0x7FFF815CU)
++
+ /*
+  * This type is used to overcome a limitation within RSE firmware in the number of maximum
+  * IOVECs it can use especially in psa_aead_encrypt and psa_aead_decrypt.
+diff --git a/include/lib/psa/rse_key_derivation.h b/include/lib/psa/rse_key_derivation.h
+new file mode 100644
+index 000000000..2ac8976aa
+--- /dev/null
++++ b/include/lib/psa/rse_key_derivation.h
+@@ -0,0 +1,25 @@
++/*
++ * Copyright (c) 2026, 3mdeb. All rights reserved.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++#ifndef RSE_KEY_DERIVATION_H
++#define RSE_KEY_DERIVATION_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include "psa/error.h"
++
++/*
++ * Derive out_len bytes from the RSE hardware unique key (HUK) with
++ * HKDF-SHA256 and the label as info. The RSE first derives a subkey of the
++ * HUK for the caller's client ID, so the bytes are unique to the device and
++ * to the AP client, and the same on every boot. The RSE must allow the key
++ * derivation functions of its crypto service to the AP.
++ */
++psa_status_t rse_huk_derive(const uint8_t *label, size_t label_len,
++			    uint8_t *out, size_t out_len);
++
++#endif /* RSE_KEY_DERIVATION_H */
+diff --git a/lib/psa/rse_key_derivation.c b/lib/psa/rse_key_derivation.c
+new file mode 100644
+index 000000000..da22c9ddf
+--- /dev/null
++++ b/lib/psa/rse_key_derivation.c
+@@ -0,0 +1,95 @@
++/*
++ * Copyright (c) 2026, 3mdeb. All rights reserved.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ *
++ * Client of the key derivation functions of the RSE crypto service, packed
++ * as TF-M's psa_key_derivation_*() client functions pack them.
++ */
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include <psa/client.h>
++#include <psa/crypto_types.h>
++#include <psa/crypto_values.h>
++#include <psa_manifest/sid.h>
++#include <rse_crypto_defs.h>
++#include <rse_key_derivation.h>
++
++static psa_status_t rse_kd_call(struct rse_crypto_pack_iovec *iov,
++				const void *in, size_t in_len,
++				void *out, size_t out_len)
++{
++	psa_invec in_vec[] = {
++		{.base = iov, .len = sizeof(*iov)},
++		{.base = in, .len = in_len},
++	};
++	psa_outvec out_vec[] = {
++		{.base = out, .len = out_len},
++	};
++	psa_status_t status;
++
++	do {
++		status = psa_call(RSE_CRYPTO_HANDLE, PSA_IPC_CALL,
++				  in_vec, (in != NULL) ? 2U : 1U,
++				  out_vec, (out != NULL) ? 1U : 0U);
++	} while (status == PSA_OPERATION_INCOMPLETE);
++
++	return status;
++}
++
++psa_status_t rse_huk_derive(const uint8_t *label, size_t label_len,
++			    uint8_t *out, size_t out_len)
++{
++	struct rse_crypto_pack_iovec iov = {
++		.function_id = RSE_CRYPTO_KEY_DERIVATION_SETUP_SID,
++		.alg = PSA_ALG_HKDF(PSA_ALG_SHA_256),
++	};
++	uint32_t handle = 0U;
++	psa_status_t status;
++
++	if ((label == NULL) || (label_len == 0U) || (out == NULL) ||
++	    (out_len == 0U)) {
++		return PSA_ERROR_INVALID_ARGUMENT;
++	}
++
++	status = rse_kd_call(&iov, NULL, 0U, &handle, sizeof(handle));
++	if (status != PSA_SUCCESS) {
++		return status;
++	}
++
++	iov = (struct rse_crypto_pack_iovec){
++		.function_id = RSE_CRYPTO_KEY_DERIVATION_INPUT_KEY_SID,
++		.key_id = RSE_BUILTIN_KEY_ID_HUK,
++		.step = PSA_KEY_DERIVATION_INPUT_SECRET,
++		.op_handle = handle,
++	};
++	status = rse_kd_call(&iov, NULL, 0U, NULL, 0U);
++
++	if (status == PSA_SUCCESS) {
++		iov = (struct rse_crypto_pack_iovec){
++			.function_id = RSE_CRYPTO_KEY_DERIVATION_INPUT_BYTES_SID,
++			.step = PSA_KEY_DERIVATION_INPUT_INFO,
++			.op_handle = handle,
++		};
++		status = rse_kd_call(&iov, label, label_len, NULL, 0U);
++	}
++
++	if (status == PSA_SUCCESS) {
++		iov = (struct rse_crypto_pack_iovec){
++			.function_id = RSE_CRYPTO_KEY_DERIVATION_OUTPUT_BYTES_SID,
++			.op_handle = handle,
++		};
++		status = rse_kd_call(&iov, NULL, 0U, out, out_len);
++	}
++
++	/* Free the operation in the RSE, after the output or a failure */
++	iov = (struct rse_crypto_pack_iovec){
++		.function_id = RSE_CRYPTO_KEY_DERIVATION_ABORT_SID,
++		.op_handle = handle,
++	};
++	(void)rse_kd_call(&iov, NULL, 0U, &handle, sizeof(handle));
++
++	return status;
++}
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk b/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
+index b059893f6..2b44a9927 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
+@@ -75,8 +75,11 @@ $(error NRD_TPM_SP=1 needs SPMD_SPM_AT_SEL2=1)
+ endif
+ # BL31 talks to the TPM SP as an SPMD logical partition
+ override ENABLE_SPMD_LP			:= 1
++# BL31 derives the TPM SP endorsement seed from the RSE HUK and measures the
++# EK and AK of the SP into RSE slots
+ BL31_SOURCES		+=	plat/arm/board/neoverse_rd/platform/rdv3/rdv3_tpm_sp.c \
+-				lib/psa/measured_boot.c
++				lib/psa/measured_boot.c				\
++				lib/psa/rse_key_derivation.c
+ endif
+ 
+ # DRTM (experimental in TF-A). With NRD_TPM_SP=1 the DRTM measurements are
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl31_setup.c b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl31_setup.c
+index 733ad1beb..1ba1a94eb 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl31_setup.c
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl31_setup.c
+@@ -19,6 +19,8 @@
+ #include <nrd_variant.h>
+ #include <rdv3_rse_comms.h>
+ #if NRD_TPM_SP
++#include <lib/psa/rse_key_derivation.h>
++#include <lib/utils.h>
+ #include <rdv3_tpm_sp.h>
+ #endif
+ 
+@@ -190,6 +192,41 @@ void __init bl31_plat_arch_setup(void)
+ 	gic_set_gicr_frames(rdv3mc_multichip_gicr_frames);
+ }
+ 
++#if NRD_TPM_SP
++/*
++ * The TPM SP's Endorsement Primary Seed: HKDF-SHA256 of the RSE hardware
++ * unique key, through the subkey the RSE derives for BL31's client ID, with
++ * this label. The EPS, and so the EK and the firmware AK, are then unique to
++ * the device and the same on every boot. Changing the label changes them.
++ */
++#define RDV3_TPM_EPS_LABEL		"TF-A RD-V3 TPM SP EPS v1"
++#define RDV3_TPM_EPS_SIZE		U(64)
++
++/* Fill the TPM SP handoff page, before the SPMC boots the SP */
++static void rdv3_tpm_sp_handoff(bool rse_comms_ok)
++{
++	static const char label[] = RDV3_TPM_EPS_LABEL;
++	uint8_t eps[RDV3_TPM_EPS_SIZE];
++	psa_status_t status = PSA_ERROR_COMMUNICATION_FAILURE;
++
++	if (rse_comms_ok) {
++		status = rse_huk_derive((const uint8_t *)label,
++					sizeof(label) - 1U, eps, sizeof(eps));
++	}
++
++	if (status != PSA_SUCCESS) {
++		/* The SP then takes a random seed: the EK changes every boot */
++		ERROR("TPM SP: cannot derive the endorsement seed from the RSE HUK (%d)\n",
++		      status);
++		rdv3_tpm_sp_setup(NULL, 0U, rse_comms_ok);
++	} else {
++		rdv3_tpm_sp_setup(eps, sizeof(eps), rse_comms_ok);
++	}
++
++	zeromem(eps, sizeof(eps));
++}
++#endif /* NRD_TPM_SP */
++
+ void bl31_platform_setup(void)
+ {
+ 	bool rse_comms_ok;
+@@ -254,7 +291,7 @@ void bl31_platform_setup(void)
+ 
+ #if NRD_TPM_SP
+ 	/* Before the SPMC boots the TPM SP */
+-	rdv3_tpm_sp_setup(NULL, 0U, rse_comms_ok);
++	rdv3_tpm_sp_handoff(rse_comms_ok);
+ #endif
+ }
+ 
+-- 
+2.55.0
+

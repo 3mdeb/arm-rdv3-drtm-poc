@@ -1,7 +1,7 @@
-From 6c0a14341b38577d41bab4173e4cb8cf43d2fe18 Mon Sep 17 00:00:00 2001
+From fc69605d48d9b434ee9ba11207bb9ac454ed6cea Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 2 Dec 2026 17:13:20 +0100
-Subject: [PATCH 34/36] fix(rdv3): retry a pending RSE token request with its
+Subject: [PATCH 31/34] fix(rdv3): retry a pending RSE token request with its
  challenge
 
 When the RSE returns PSA_OPERATION_INCOMPLETE, PAT_GET returns

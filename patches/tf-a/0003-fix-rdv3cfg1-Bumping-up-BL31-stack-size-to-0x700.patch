@@ -1,7 +1,7 @@
 From 0bbecd5a00ac5b9fcc6c7e71dc57c9a119cc9ed9 Mon Sep 17 00:00:00 2001
 From: Glen Yeldho <glen.yeldho@arm.com>
 Date: Mon, 23 Jun 2025 11:29:52 +0530
-Subject: [PATCH 03/36] fix(rdv3cfg1) Bumping up BL31 stack size to 0x700
+Subject: [PATCH 03/34] fix(rdv3cfg1) Bumping up BL31 stack size to 0x700
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit

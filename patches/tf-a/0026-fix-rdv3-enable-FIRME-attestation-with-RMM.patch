@@ -1,7 +1,7 @@
-From 18a5af73c8cbdfeb9bc4ff793d5f87ef16f80935 Mon Sep 17 00:00:00 2001
+From 55a43681796f333a2c8b709a8d02de408cbd46b9 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Tue, 1 Dec 2026 17:07:00 +0100
-Subject: [PATCH 28/36] fix(rdv3): enable FIRME attestation with RMM
+Subject: [PATCH 26/34] fix(rdv3): enable FIRME attestation with RMM
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -21,10 +21,10 @@ Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
  1 file changed, 3 insertions(+), 2 deletions(-)
 
 diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk b/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
-index baf601ad3..dc1fc3982 100644
+index 7fd890458..cd0907ad2 100644
 --- a/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
 +++ b/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
-@@ -90,8 +90,9 @@ endif
+@@ -109,8 +109,9 @@ endif
  # RD-V3 uses MHUv3
  PLAT_MHU := MHUv3
  

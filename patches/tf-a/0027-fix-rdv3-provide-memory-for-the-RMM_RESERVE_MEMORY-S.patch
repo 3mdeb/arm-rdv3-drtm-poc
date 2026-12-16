@@ -1,7 +1,7 @@
-From 2e6c439f6c5e19a01508becca0c59c751d33d8a9 Mon Sep 17 00:00:00 2001
+From af8bb83bc796e9249b6d75406a35cfb80bc0111f Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 2 Dec 2026 13:11:38 +0100
-Subject: [PATCH 30/36] fix(rdv3): provide memory for the RMM_RESERVE_MEMORY
+Subject: [PATCH 27/34] fix(rdv3): provide memory for the RMM_RESERVE_MEMORY
  SMC
 
 TF-RMM allocates its per-CPU regions with the RMM_RESERVE_MEMORY SMC
@@ -35,10 +35,10 @@ reservations.
  2 files changed, 17 insertions(+)
 
 diff --git a/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_plat_arm_def3.h b/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_plat_arm_def3.h
-index 774cec50d..158f50dc7 100644
+index 3147ac290..06ac532f8 100644
 --- a/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_plat_arm_def3.h
 +++ b/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_plat_arm_def3.h
-@@ -751,6 +751,17 @@
+@@ -755,6 +755,17 @@
  #define RMM_SHARED_BASE			(ARM_EL3_RMM_SHARED_BASE)
  #define RMM_SHARED_SIZE			(ARM_EL3_RMM_SHARED_SIZE)
  
@@ -57,10 +57,10 @@ index 774cec50d..158f50dc7 100644
   * S-EL2 SPMC region defines.
   ******************************************************************************/
 diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk b/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
-index dc1fc3982..5c1a44a42 100644
+index cd0907ad2..674567d38 100644
 --- a/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
 +++ b/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
-@@ -176,6 +176,12 @@ ifeq (${NRD_PLATFORM_VARIANT}, 2)
+@@ -195,6 +195,12 @@ ifeq (${NRD_PLATFORM_VARIANT}, 2)
  BL31_SOURCES	+=	drivers/arm/gic/v3/gic600_multichip.c
  endif
  

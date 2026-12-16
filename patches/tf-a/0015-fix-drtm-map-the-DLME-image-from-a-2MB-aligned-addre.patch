@@ -1,7 +1,7 @@
 From 45519e60e9157f15b123152d5ac15c6c6087bf91 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Fri, 2 Oct 2026 12:20:19 +0200
-Subject: [PATCH 15/36] fix(drtm): map the DLME image from a 2MB aligned
+Subject: [PATCH 15/34] fix(drtm): map the DLME image from a 2MB aligned
  address
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

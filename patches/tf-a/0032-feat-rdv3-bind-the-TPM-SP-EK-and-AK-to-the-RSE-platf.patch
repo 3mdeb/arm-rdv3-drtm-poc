@@ -1,0 +1,175 @@
+From 1b1deab70c8facca14c49b8170b8c4f8f954329b Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 16 Dec 2026 11:07:56 +0100
+Subject: [PATCH 32/34] feat(rdv3): bind the TPM SP EK and AK to the RSE
+ platform token
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The EK certificate is the only link between the EK and the platform, and
+its CA key is built into the TPM SP. A TPM quote does not show that it
+comes from the platform of a CCA platform token, and credential
+activation, which shows that an AK is under the EK, needs a round trip
+that a background-check verifier such as Veraison does not make.
+
+The TPM SP (Trusted Services rdv3-sp deployment with an EK CA) creates
+the EK, stores its certificate, makes an attestation key persistent at
+0x81010100 (a restricted ECDSA SHA-384 NIST P-384 signing primary of the
+endorsement hierarchy) and writes the SHA-256 of the TPMT_PUBLIC of each
+key to the handoff page.
+
+When the SPMD logical partition of BL31 initialises, after the SPMC has
+booted the SPs and before the RMM, which caches the platform token, BL31
+extends RSE measurement slot 15 with the EK digest and slot 16 with the
+AK digest (algorithm SHA-256, software types FTPM_EK and FTPM_AK, zero
+signer ID) and locks the slots. Slots 0-7 hold the RSE images and 8-14
+the AP firmware. The RSE reports them as software components of every
+platform token, signed with the IAK: the measurement is SHA-256(32 zero
+bytes || key digest), the extend of an empty slot. A verifier that
+checks them knows that the quotes the AK signs come from the platform of
+the token.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ .../neoverse_rd/platform/rdv3/platform.mk     |  3 +-
+ .../neoverse_rd/platform/rdv3/rdv3_tpm_sp.c   | 68 ++++++++++++++++++-
+ 2 files changed, 69 insertions(+), 2 deletions(-)
+
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk b/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
+index 674567d38..b059893f6 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
+@@ -75,7 +75,8 @@ $(error NRD_TPM_SP=1 needs SPMD_SPM_AT_SEL2=1)
+ endif
+ # BL31 talks to the TPM SP as an SPMD logical partition
+ override ENABLE_SPMD_LP			:= 1
+-BL31_SOURCES		+=	plat/arm/board/neoverse_rd/platform/rdv3/rdv3_tpm_sp.c
++BL31_SOURCES		+=	plat/arm/board/neoverse_rd/platform/rdv3/rdv3_tpm_sp.c \
++				lib/psa/measured_boot.c
+ endif
+ 
+ # DRTM (experimental in TF-A). With NRD_TPM_SP=1 the DRTM measurements are
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_tpm_sp.c b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_tpm_sp.c
+index ad4fdbdda..460145380 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_tpm_sp.c
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_tpm_sp.c
+@@ -14,7 +14,8 @@
+  *    the SP has no TRNG for, and the endorsement seed,
+  *  - is an SPMD logical partition, the only endpoint the SP allows locality
+  *    4: it reaches the locality 4 CRB (NRD_TPM_SP_CRB_S_BASE, secure) with
+- *    FF-A direct requests from EL3, as the D-CRTM of a DRTM dynamic launch.
++ *    FF-A direct requests from EL3, as the D-CRTM of a DRTM dynamic launch,
++ *  - binds the EK and the AK of the SP to the RSE platform token.
+  */
+ 
+ #include <assert.h>
+@@ -25,11 +26,14 @@
+ #include <arch.h>
+ #include <arch_helpers.h>
+ #include <common/debug.h>
++#include <drivers/measured_boot/metadata.h>
+ #include <lib/el3_runtime/context_mgmt.h>
+ #include <lib/mmio.h>
+ #include <lib/spinlock.h>
+ #include <lib/utils_def.h>
++#include <lib/psa/measured_boot.h>
+ #include <psa/client.h>
++#include <psa/crypto_values.h>
+ #include <psa_manifest/sid.h>
+ #include <rse_crypto_defs.h>
+ #include <services/el3_spmd_logical_sp.h>
+@@ -73,7 +77,17 @@ CASSERT(sizeof(struct rdv3_tpm_handoff) <= NRD_TPM_SP_HANDOFF_SIZE,
+ #define RDV3_TPM_SP_LP_UUID						\
+ 	{ 0x4e219e6b, 0x65cf46a0, 0xb3d2e600, 0xf8ec1daa }
+ 
++/*
++ * RSE measurement slots for the TPM keys: slots 0-7 are the RSE images, 8-14
++ * the AP firmware (rdv3_bl1/bl2_measured_boot.c).
++ */
++#define RDV3_TPM_EK_MBOOT_SLOT		U(15)
++#define RDV3_TPM_EK_SW_TYPE		"FTPM_EK"
++#define RDV3_TPM_AK_MBOOT_SLOT		U(16)
++#define RDV3_TPM_AK_SW_TYPE		"FTPM_AK"
++
+ static spinlock_t tpm_sp_lock;
++static bool tpm_sp_rse_comms_ok;
+ 
+ static uintptr_t crb_s(uintptr_t offset)
+ {
+@@ -197,6 +211,7 @@ void rdv3_tpm_sp_setup(const uint8_t *eps, size_t eps_size, bool rse_comms_ok)
+ 	uint32_t flags = 0U;
+ 	const char *source;
+ 
++	tpm_sp_rse_comms_ok = rse_comms_ok;
+ 	mmio_clear(NRD_TPM_SP_HANDOFF_BASE, NRD_TPM_SP_HANDOFF_SIZE);
+ 
+ 	if (rndr_present()) {
+@@ -243,6 +258,46 @@ void rdv3_tpm_sp_setup(const uint8_t *eps, size_t eps_size, bool rse_comms_ok)
+ 
+ static bool tpm_sp_ready;
+ 
++/*
++ * Bind a key of the TPM SP to the platform: measure the SHA-256 of its
++ * TPMT_PUBLIC, which the SP wrote to the handoff page, into an RSE slot and
++ * lock it. The RSE reports the slot as a software component of its platform
++ * token (sw_type FTPM_EK or FTPM_AK), signed with the IAK, so a verifier
++ * knows which EK and which AK belong to this platform instance on this boot:
++ * the AK, a restricted signing key, then vouches for the quotes. The slot
++ * holds SHA-256(32 zero bytes || measurement), the RSE extend of an empty
++ * slot. This runs before the RMM initialisation, which caches the platform
++ * token.
++ */
++static void rdv3_tpm_sp_measure_key(uint32_t flags, uint32_t flag,
++				    size_t offset, uint8_t slot,
++				    const char *sw_type)
++{
++	static const uint8_t signer_id[SIGNER_ID_MIN_SIZE];
++	static const uint8_t version[1];
++	uint8_t digest[RDV3_TPM_HANDOFF_DIGEST_SIZE];
++	psa_status_t status;
++
++	if ((flags & flag) == 0U) {
++		WARN("TPM SP: no %s to measure\n", sw_type);
++		return;
++	}
++
++	mmio_copy_from(digest, handoff(offset), sizeof(digest));
++
++	status = rse_measured_boot_extend_measurement(
++			slot, signer_id, sizeof(signer_id),
++			version, 0U, PSA_ALG_SHA_256,
++			(const uint8_t *)sw_type, strlen(sw_type),
++			digest, sizeof(digest), true);
++	if (status != PSA_SUCCESS) {
++		ERROR("TPM SP: cannot measure %s into RSE slot %u (%d)\n",
++		      sw_type, slot, status);
++		return;
++	}
++	NOTICE("TPM SP: %s measured into RSE slot %u\n", sw_type, slot);
++}
++
+ static int32_t rdv3_tpm_sp_lp_init(void)
+ {
+ 	uint32_t flags;
+@@ -266,6 +321,17 @@ static int32_t rdv3_tpm_sp_lp_init(void)
+ 	tpm_sp_ready = true;
+ 	INFO("TPM SP: ready, locality 4 for SPMD LP 0x%x\n", RDV3_TPM_SP_LP_ID);
+ 
++	if (tpm_sp_rse_comms_ok) {
++		rdv3_tpm_sp_measure_key(flags, RDV3_TPM_HANDOFF_EK_DIGEST,
++				offsetof(struct rdv3_tpm_handoff,
++					 ek_public_sha256),
++				RDV3_TPM_EK_MBOOT_SLOT, RDV3_TPM_EK_SW_TYPE);
++		rdv3_tpm_sp_measure_key(flags, RDV3_TPM_HANDOFF_AK_DIGEST,
++				offsetof(struct rdv3_tpm_handoff,
++					 ak_public_sha256),
++				RDV3_TPM_AK_MBOOT_SLOT, RDV3_TPM_AK_SW_TYPE);
++	}
++
+ 	/* A missing TPM must not stop the boot */
+ 	return 0;
+ }
+-- 
+2.55.0
+

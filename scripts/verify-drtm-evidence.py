@@ -4,16 +4,19 @@
 # Verifier side of the DRTM + FIRME attestation PoC on the RD-V3 FVP.
 #
 # Evidence (see guest/firme-tpm-evidence.sh):
-#   - a TPM2_Quote of the DRTM PCRs (17/18, SHA-384 bank) of the EL3 fTPM,
-#     with the verifier nonce, signed by an attestation key (AK);
-#   - the EK certificate of the fTPM (NV 0x01C00016), issued by BL31 with the
-#     test EK CA, and a credential activation that ties the AK to that EK;
-#     or, with the AK BL31 made persistent (fw-keys, TF-A 0035), the FTPM_AK
+#   - a TPM2_Quote of the DRTM PCRs (17/18, SHA-384 bank) of the fTPM (the
+#     TPM secure partition), with the verifier nonce, signed by an
+#     attestation key (AK);
+#   - the EK certificate of the fTPM (NV 0x01C00016), issued by the TPM SP
+#     with the test EK CA, and a credential activation that ties the AK to
+#     that EK; or, with the AK the TPM SP made persistent (fw-keys, TF-A 0032
+#     and Trusted Services 0005), the FTPM_AK
 #     software component of the PAT, which binds that AK to the platform
 #     without a credential activation;
 #   - the platform attestation token (PAT) from FIRME_ATTEST_PAT_GET, signed
 #     by RSE, whose challenge is SHA-384(quote.msg || quote.sig). Its software
-#     components vouch for the firmware (BL31 runs the DRTM DCE and the fTPM);
+#     components vouch for the firmware (BL31 runs the DRTM DCE; the SPMC
+#     and the TPM SP, FTPM_SP, run the fTPM);
 #   - optionally the DRTM Event Log, replayed against the quoted PCRs.
 #
 # Commands:
@@ -379,7 +382,7 @@ def find_sign1(item):
 
 # Software type of the fTPM EK measurement in the RSE token
 FTPM_EK_SW_TYPE = "FTPM_EK"
-# ... and of the AK BL31 makes persistent (TF-A 0035)
+# ... and of the AK the TPM SP makes persistent (TF-A 0032)
 FTPM_AK_SW_TYPE = "FTPM_AK"
 SW_COMPONENT_KEYS = {1: "type", 2: "measurement", 4: "version",
                      5: "signer-id", 6: "hash-alg"}
@@ -571,7 +574,7 @@ def cmd_verify(args):
                                v.hex() if isinstance(v, bytes) else v)
                     for k, v in sorted(comp.items()))
                 info("sw component: %s" % desc)
-            # rdv3 BL31 measures the fTPM EK into an RSE slot (TF-A 0035):
+            # rdv3 BL31 measures the fTPM EK into an RSE slot (TF-A 0032):
             # SHA-256(32 zero bytes || SHA-256(EK TPMT_PUBLIC)), the RSE
             # extend of an empty slot
             ek_pub = parse_tpm2b_public(read(os.path.join(d, "ek.pub")))
@@ -581,19 +584,19 @@ def cmd_verify(args):
                         if c.get(1) == FTPM_EK_SW_TYPE]
             if not ek_comps:
                 bad("no %s software component: the token does not bind the "
-                    "EK (firmware without TF-A 0035)" % FTPM_EK_SW_TYPE)
+                    "EK (firmware without TF-A 0032)" % FTPM_EK_SW_TYPE)
             else:
                 check(len(ek_comps) == 1 and
                       ek_comps[0].get(2) == ek_measurement,
                       "token binds the EK of ek.pub (%s)" % FTPM_EK_SW_TYPE)
-            # ... and the AK it made persistent (TF-A 0035)
+            # ... and the AK the TPM SP made persistent (TF-A 0032)
             ak_measurement = hashlib.sha256(
                 bytes(32) + hashlib.sha256(ak["area"]).digest()).digest()
             ak_comps = [c for c in claims.get(2399, [])
                         if c.get(1) == FTPM_AK_SW_TYPE]
             if fw_ak and not ak_comps:
                 bad("no %s software component: the token does not bind the "
-                    "firmware AK (firmware without TF-A 0035)" %
+                    "firmware AK (firmware without TF-A 0032)" %
                     FTPM_AK_SW_TYPE)
             elif fw_ak:
                 check(len(ak_comps) == 1 and

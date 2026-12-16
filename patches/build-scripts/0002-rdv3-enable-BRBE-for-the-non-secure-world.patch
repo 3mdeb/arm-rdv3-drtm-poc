@@ -1,4 +1,4 @@
-From 38e426ca32b2147c505f05f455a1c82779b9fd33 Mon Sep 17 00:00:00 2001
+From 1007c6acfc2ef061d32fd67a23c6cedd9c116147 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Filip=20Lewi=C5=84ski?= <filip.lewinski@3mdeb.com>
 Date: Fri, 16 Oct 2026 15:46:45 +0200
 Subject: [PATCH 2/5] rdv3: enable BRBE for the non-secure world
@@ -12,7 +12,7 @@ Signed-off-by: Filip Lewiński <filip.lewinski@3mdeb.com>
  1 file changed, 7 insertions(+)
 
 diff --git a/configs/rdv3/rdv3 b/configs/rdv3/rdv3
-index a8de53d..f1a92f7 100755
+index 9edd8b9..8d44d02 100755
 --- a/configs/rdv3/rdv3
 +++ b/configs/rdv3/rdv3
 @@ -85,6 +85,13 @@ TF_A_BUILD_VARIANT="rdv3"
@@ -26,9 +26,9 @@ index a8de53d..f1a92f7 100755
 +# (EC 0x00 at EL2, ArmCpuDxe ASSERT). 2 = enable if the CPU implements it.
 +TF_A_BUILD_FLAGS="$TF_A_BUILD_FLAGS ENABLE_BRBE_FOR_NS=2"
 +
- # Firmware TPM in EL3 (PoC) with a CRB/SMC interface, described to the OS in
- # ACPI. Enable with PLAT_ENABLE_EL3_FTPM=1. Needs ms-tpm-20-ref (with the wolfssl
- # submodule) in the workspace root.
+ # Firmware TPM in a secure partition (PoC): the Trusted Services fTPM SP
+ # (ms-tpm-20-ref on Mbed TLS) at S-EL0 under Hafnium, reached with the CRB over
+ # FF-A interface (Arm DEN0138), described to the OS in ACPI. BL31 is its
 -- 
 2.55.0
 

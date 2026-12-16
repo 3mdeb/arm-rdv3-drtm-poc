@@ -1,0 +1,389 @@
+From 1a46bedba050110ee13e8fdf6c0b95e947fb9a1a Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 16 Dec 2026 11:07:09 +0100
+Subject: [PATCH 25/34] feat(rdv3): make the DRTM measurements in the TPM
+ secure partition
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+With NRD_TPM_SP=1, implement the DRTM TPM hooks with the TPM SP at
+locality 4, which only the SPMD logical partition of BL31 may use.
+
+TPM2_PCR_Reset is never allowed for PCR 17-22. The TCG D-CRTM sequence
+(_TPM_Hash_Start, _TPM_Hash_Data, _TPM_Hash_End at locality 4) resets
+them and extends the hash of its data into PCR 17 of every allocated
+bank, and DEN0113 section 4.8.2 makes DCE_digest that data. So:
+
+- plat_drtm_tpm_reset_pcrs() arms the sequence,
+- the first plat_drtm_tpm_extend(), Hash(DCE_digest) into PCR 17, is
+  left to the TPM,
+- plat_drtm_tpm_cap_unused_banks() runs the sequence with DCE_digest
+  through the locality 4 CRB, reads the allocated banks
+  (TPM2_GetCapability) and caps PCR 17 and 18 of the banks other than
+  the DRTM one with an all-zero TPM2_PCR_Extend (R44210),
+- every later plat_drtm_tpm_extend() is a TPM2_PCR_Extend.
+
+A measurement out of this order, or a failing TPM, fails the dynamic
+launch. The PCR values are those of the EL3 fTPM of the PoC, which reset
+the DRTM PCRs to zero and extended the other banks itself.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ .../neoverse_rd/platform/rdv3/rdv3_drtm.c     | 333 ++++++++++++++++++
+ 1 file changed, 333 insertions(+)
+
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_drtm.c b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_drtm.c
+index d328cbd36..8b3f7c5d3 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_drtm.c
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_drtm.c
+@@ -19,6 +19,9 @@
+ #include <services/drtm_svc.h>
+ 
+ #include <platform_def.h>
++#if NRD_TPM_SP
++#include <rdv3_tpm_sp.h>
++#endif
+ 
+ #include <event_measure.h>
+ 
+@@ -158,6 +161,336 @@ const plat_drtm_tpm_features_t *plat_drtm_get_tpm_features(void)
+ 	return &tpm_features;
+ }
+ 
++#if NRD_TPM_SP
++
++/*
++ * The DRTM measurements are made in the TPM secure partition at locality 4,
++ * which only BL31 (its SPMD logical partition) may use.
++ *
++ * TPM2_PCR_Reset is never allowed for PCR 17-22 at any locality; the TCG
++ * D-CRTM sequence (_TPM_Hash_Start, _TPM_Hash_Data, _TPM_Hash_End, at
++ * locality 4) resets them and extends the hash of its data into PCR 17 of
++ * every allocated bank. DEN0113 section 4.8.2 has the DCE_digest as that
++ * data. So:
++ *
++ *  - plat_drtm_tpm_reset_pcrs() only arms the sequence,
++ *  - the first plat_drtm_tpm_extend(), Hash(DCE_digest) into PCR 17, is left
++ *    to the TPM,
++ *  - plat_drtm_tpm_cap_unused_banks(), which gets DCE_digest, runs the
++ *    sequence, then caps PCR 17 and 18 of the other banks (R44210),
++ *  - every later plat_drtm_tpm_extend() is a TPM2_PCR_Extend.
++ *
++ * The PCR values are those of a TPM that resets the DRTM PCRs to zero and is
++ * then extended with the Event Log digests.
++ */
++
++#define TPM_ST_NO_SESSIONS	U(0x8001)
++#define TPM_ST_SESSIONS		U(0x8002)
++#define TPM_CC_PCR_EXTEND	U(0x00000182)
++#define TPM_CC_GET_CAPABILITY	U(0x0000017A)
++#define TPM_CAP_PCRS		U(0x00000005)
++#define TPM_RS_PW		U(0x40000009)
++#define TPM_RC_SUCCESS		U(0)
++
++#define TPM_ALG_SHA1		U(0x0004)
++#define TPM_ALG_SHA256		U(0x000B)
++#define TPM_ALG_SHA384		U(0x000C)
++#define TPM_ALG_SHA512		U(0x000D)
++#define TPM_ALG_SM3_256		U(0x0012)
++
++#define DRTM_TPM_PCR_17		U(17)
++#define DRTM_TPM_PCR_18		U(18)
++#define DRTM_TPM_MAX_DIGEST	U(64)
++#define DRTM_TPM_MAX_BANKS	U(8)
++#define DRTM_TPM_BUF_SIZE	U(256)
++
++static enum {
++	DRTM_TPM_IDLE,		/* No dynamic launch in progress */
++	DRTM_TPM_DCE_PENDING,	/* Reset armed, DCE not measured yet */
++	DRTM_TPM_DCE_RECORDED,	/* DCE in the Event Log, not in the TPM */
++	DRTM_TPM_MEASURING,	/* D-CRTM sequence done */
++} drtm_tpm_state;
++
++static size_t tpm_digest_size(uint16_t alg)
++{
++	switch (alg) {
++	case TPM_ALG_SHA1:
++		return 20U;
++	case TPM_ALG_SHA256:
++	case TPM_ALG_SM3_256:
++		return 32U;
++	case TPM_ALG_SHA384:
++		return 48U;
++	case TPM_ALG_SHA512:
++		return 64U;
++	default:
++		return 0U;
++	}
++}
++
++static uint8_t *put_u8(uint8_t *p, uint8_t v)
++{
++	*p = v;
++	return p + 1;
++}
++
++static uint8_t *put_u16(uint8_t *p, uint16_t v)
++{
++	p[0] = (uint8_t)(v >> 8);
++	p[1] = (uint8_t)v;
++	return p + 2;
++}
++
++static uint8_t *put_u32(uint8_t *p, uint32_t v)
++{
++	p[0] = (uint8_t)(v >> 24);
++	p[1] = (uint8_t)(v >> 16);
++	p[2] = (uint8_t)(v >> 8);
++	p[3] = (uint8_t)v;
++	return p + 4;
++}
++
++static uint16_t get_u16(const uint8_t *p)
++{
++	return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
++}
++
++static uint32_t get_u32(const uint8_t *p)
++{
++	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
++	       ((uint32_t)p[2] << 8) | p[3];
++}
++
++/* Run cmd (its size field filled in here) and check the response code */
++static int drtm_tpm_run(uint8_t *cmd, size_t cmd_size, uint8_t *rsp,
++			size_t rsp_max, size_t *rsp_size)
++{
++	uint32_t rc_tpm;
++	int rc;
++
++	(void)put_u32(&cmd[2], (uint32_t)cmd_size);
++
++	rc = rdv3_tpm_sp_command(cmd, cmd_size, rsp, rsp_max, rsp_size);
++	if (rc != 0) {
++		ERROR("DRTM: TPM SP command 0x%x failed (%d)\n",
++		      get_u32(&cmd[6]), rc);
++		return rc;
++	}
++
++	rc_tpm = get_u32(&rsp[6]);
++	if (rc_tpm != TPM_RC_SUCCESS) {
++		ERROR("DRTM: TPM command 0x%x failed: TPM_RC 0x%x\n",
++		      get_u32(&cmd[6]), rc_tpm);
++		return -1;
++	}
++
++	return 0;
++}
++
++/* TPM2_PCR_Extend of one digest, with an empty password session */
++static int drtm_tpm_pcr_extend(unsigned int pcr, uint16_t alg,
++			       const uint8_t *digest, size_t digest_size)
++{
++	uint8_t cmd[DRTM_TPM_BUF_SIZE];
++	uint8_t rsp[DRTM_TPM_BUF_SIZE];
++	size_t rsp_size;
++	uint8_t *p = cmd;
++
++	if ((digest_size == 0U) || (digest_size > DRTM_TPM_MAX_DIGEST)) {
++		return -1;
++	}
++
++	p = put_u16(p, TPM_ST_SESSIONS);
++	p = put_u32(p, 0U);			/* size */
++	p = put_u32(p, TPM_CC_PCR_EXTEND);
++	p = put_u32(p, pcr);			/* pcrHandle */
++	p = put_u32(p, 9U);			/* authorizationSize */
++	p = put_u32(p, TPM_RS_PW);
++	p = put_u16(p, 0U);			/* nonce */
++	p = put_u8(p, 0U);			/* sessionAttributes */
++	p = put_u16(p, 0U);			/* hmac */
++	p = put_u32(p, 1U);			/* TPML_DIGEST_VALUES.count */
++	p = put_u16(p, alg);
++	(void)memcpy(p, digest, digest_size);
++	p += digest_size;
++
++	return drtm_tpm_run(cmd, (size_t)(p - cmd), rsp, sizeof(rsp),
++			    &rsp_size);
++}
++
++/* The allocated PCR banks: TPM2_GetCapability(TPM_CAP_PCRS) */
++struct drtm_tpm_bank {
++	uint16_t alg;
++	bool pcr17;
++	bool pcr18;
++};
++
++static int drtm_tpm_get_banks(struct drtm_tpm_bank *banks,
++			      unsigned int *count)
++{
++	uint8_t cmd[22];
++	uint8_t rsp[DRTM_TPM_BUF_SIZE];
++	size_t rsp_size;
++	const uint8_t *p, *end;
++	uint8_t *q = cmd;
++	uint32_t n;
++	int rc;
++
++	q = put_u16(q, TPM_ST_NO_SESSIONS);
++	q = put_u32(q, 0U);
++	q = put_u32(q, TPM_CC_GET_CAPABILITY);
++	q = put_u32(q, TPM_CAP_PCRS);
++	q = put_u32(q, 0U);			/* property */
++	(void)put_u32(q, DRTM_TPM_MAX_BANKS);	/* propertyCount */
++
++	rc = drtm_tpm_run(cmd, sizeof(cmd), rsp, sizeof(rsp), &rsp_size);
++	if (rc != 0) {
++		return rc;
++	}
++
++	/* header, moreData, capability, TPML_PCR_SELECTION.count */
++	if ((rsp_size < 10U + 1U + 4U + 4U) ||
++	    (get_u32(&rsp[11]) != TPM_CAP_PCRS)) {
++		return -1;
++	}
++
++	n = get_u32(&rsp[15]);
++	p = &rsp[19];
++	end = &rsp[rsp_size];
++	*count = 0U;
++
++	for (uint32_t i = 0U; i < n; i++) {
++		uint8_t size_of_select;
++
++		if ((end - p) < 3) {
++			return -1;
++		}
++
++		size_of_select = p[2];
++		if ((end - p) < (3 + (ptrdiff_t)size_of_select) ||
++		    (*count >= DRTM_TPM_MAX_BANKS)) {
++			return -1;
++		}
++
++		banks[*count].alg = get_u16(p);
++		banks[*count].pcr17 = (size_of_select > 2U) &&
++				      ((p[3 + 2] & BIT_32(1)) != 0U);
++		banks[*count].pcr18 = (size_of_select > 2U) &&
++				      ((p[3 + 2] & BIT_32(2)) != 0U);
++		(*count)++;
++		p += 3 + size_of_select;
++	}
++
++	return 0;
++}
++
++int plat_drtm_tpm_reset_pcrs(void)
++{
++	/*
++	 * Fail the dynamic launch rather than leave PCR 17/18 out of step
++	 * with the DRTM Event Log.
++	 */
++	drtm_tpm_state = DRTM_TPM_IDLE;
++
++	if (tpm_digest_size(TPM_ALG_ID) == 0U) {
++		return -1;
++	}
++
++	drtm_tpm_state = DRTM_TPM_DCE_PENDING;
++	return 0;
++}
++
++int plat_drtm_tpm_extend(unsigned int pcr, uint16_t alg_id,
++			 const unsigned char *digest, size_t digest_size)
++{
++	int rc;
++
++	switch (drtm_tpm_state) {
++	case DRTM_TPM_DCE_PENDING:
++		/* Hash(DCE_digest) into PCR 17: done by the TPM at HASH_END */
++		if ((pcr != DRTM_TPM_PCR_17) || (alg_id != TPM_ALG_ID)) {
++			ERROR("DRTM: PCR%u is measured before the DCE\n", pcr);
++			return -1;
++		}
++		drtm_tpm_state = DRTM_TPM_DCE_RECORDED;
++		return 0;
++	case DRTM_TPM_MEASURING:
++		break;
++	default:
++		ERROR("DRTM: PCR%u extend outside a dynamic launch\n", pcr);
++		return -1;
++	}
++
++	rc = drtm_tpm_pcr_extend(pcr, alg_id, digest, digest_size);
++	if (rc != 0) {
++		ERROR("DRTM: TPM extend of PCR%u (alg 0x%x) failed\n", pcr,
++		      alg_id);
++		drtm_tpm_state = DRTM_TPM_IDLE;
++		return -1;
++	}
++
++	return 0;
++}
++
++int plat_drtm_tpm_cap_unused_banks(uint16_t alg_id,
++				   const unsigned char *dce_digest,
++				   size_t dce_digest_size)
++{
++	static const uint8_t zero_digest[DRTM_TPM_MAX_DIGEST];
++	struct drtm_tpm_bank banks[DRTM_TPM_MAX_BANKS];
++	unsigned int count;
++	int rc;
++
++	if (drtm_tpm_state != DRTM_TPM_DCE_RECORDED) {
++		ERROR("DRTM: DCE not recorded before the TPM D-CRTM sequence\n");
++		return -1;
++	}
++	drtm_tpm_state = DRTM_TPM_IDLE;
++
++	/*
++	 * _TPM_Hash_Start, _TPM_Hash_Data(DCE_digest), _TPM_Hash_End: PCR
++	 * 17-22 reset to zero and PCR 17 of every bank extended with the
++	 * bank's hash of DCE_digest.
++	 */
++	rc = rdv3_tpm_sp_drtm_hash(dce_digest, dce_digest_size);
++	if (rc != 0) {
++		ERROR("DRTM: TPM D-CRTM sequence failed (%d)\n", rc);
++		return -1;
++	}
++
++	INFO("DRTM: TPM PCR17-22 reset and DCE measured (locality 4)\n");
++
++	rc = drtm_tpm_get_banks(banks, &count);
++	if (rc != 0) {
++		ERROR("DRTM: cannot read the TPM PCR banks\n");
++		return -1;
++	}
++
++	for (unsigned int i = 0U; i < count; i++) {
++		size_t size = tpm_digest_size(banks[i].alg);
++
++		if ((banks[i].alg == alg_id) || (size == 0U)) {
++			continue;
++		}
++
++		if ((banks[i].pcr17 &&
++		     (drtm_tpm_pcr_extend(DRTM_TPM_PCR_17, banks[i].alg,
++					  zero_digest, size) != 0)) ||
++		    (banks[i].pcr18 &&
++		     (drtm_tpm_pcr_extend(DRTM_TPM_PCR_18, banks[i].alg,
++					  zero_digest, size) != 0))) {
++			ERROR("DRTM: cap of the TPM bank 0x%x failed\n",
++			      banks[i].alg);
++			return -1;
++		}
++	}
++
++	drtm_tpm_state = DRTM_TPM_MEASURING;
++	return 0;
++}
++
++#endif /* NRD_TPM_SP */
++
+ 
+ /*******************************************************************************
+  * DRTM error code
+-- 
+2.55.0
+

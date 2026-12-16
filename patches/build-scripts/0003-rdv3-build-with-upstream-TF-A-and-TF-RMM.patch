@@ -1,4 +1,4 @@
-From 33637bac2e91d19868f166be22424eefead741ed Mon Sep 17 00:00:00 2001
+From 08b43b7439476e353a27ea09636d31bc734bcd08 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 2 Dec 2026 12:21:06 +0100
 Subject: [PATCH 3/5] rdv3: build with upstream TF-A and TF-RMM
@@ -63,7 +63,7 @@ index 39e0010..d06f223 100755
  
  		echo
 diff --git a/build-target-bins.sh b/build-target-bins.sh
-index 322e5ef..984394f 100755
+index 8572a0a..4728938 100755
 --- a/build-target-bins.sh
 +++ b/build-target-bins.sh
 @@ -233,7 +233,7 @@ do_package()
@@ -75,7 +75,7 @@ index 322e5ef..984394f 100755
  
  			echo "Using TBBR spec terminology for image name identifiers"
  			local bl2_param_id="--tb-fw"
-@@ -434,7 +434,7 @@ do_package()
+@@ -448,7 +448,7 @@ do_package()
  
  					# if TBBR is enabled, generate certificates
  					if [ "${!tfa_tbbr_enabled}" == "1" ]; then
@@ -84,7 +84,7 @@ index 322e5ef..984394f 100755
  							${cert_tool_param} \
  							${bl33_param_id} ${OUTDIR}/${!uboot_out}/uboot.bin
  					fi
-@@ -458,7 +458,7 @@ do_package()
+@@ -472,7 +472,7 @@ do_package()
  
  					# if TBBR is enabled, generate certificates
  					if [ "${!tfa_tbbr_enabled}" == "1" ]; then
@@ -93,7 +93,7 @@ index 322e5ef..984394f 100755
  							${cert_tool_param} \
  							${bl33_param_id} ${OUTDIR}/${!tfa_tests_out}/tftf.bin
  					fi
-@@ -477,7 +477,7 @@ do_package()
+@@ -491,7 +491,7 @@ do_package()
  					mkdir -p ${PLATDIR}/${!target_name}
  					# if TBBR is enabled, generate certificates
  					if [ "${!tfa_tbbr_enabled}" == "1" ]; then
@@ -182,7 +182,7 @@ index 87a4698..951ae2e 100644
  TF_A_ARCH=aarch64
  
 diff --git a/configs/rdv3/rdv3 b/configs/rdv3/rdv3
-index f1a92f7..a7679c8 100755
+index 8d44d02..102e1f6 100755
 --- a/configs/rdv3/rdv3
 +++ b/configs/rdv3/rdv3
 @@ -59,6 +59,10 @@ RMM_BUILD_ENABLED=1
@@ -196,7 +196,7 @@ index f1a92f7..a7679c8 100755
  if [ "${RMM_BUILD_ENABLED}" == "1" ]; then
  	BUILD_SCRIPTS="${BUILD_SCRIPTS} build-rmm.sh"
  fi
-@@ -108,7 +112,10 @@ if [ "${PLAT_ENABLE_DRTM:-0}" == "1" ]; then
+@@ -119,7 +123,10 @@ if [ "${PLAT_ENABLE_DRTM:-0}" == "1" ]; then
  fi
  
  if [ "${RMM_BUILD_ENABLED}" == "1" ]; then
@@ -208,7 +208,7 @@ index f1a92f7..a7679c8 100755
  	TF_A_TOOLS_BUILD_FLAGS="COT=cca"
  fi
  
-@@ -138,7 +145,11 @@ TFA_TESTS_PLATS="rdv3"
+@@ -149,7 +156,11 @@ TFA_TESTS_PLATS="rdv3"
  TFA_TESTS_REPORTS="uart:raw"
  TFA_TESTS_PLATFORM_VARIANT=0
  TFA_TESTS_BUILD_FLAGS="ENABLE_REALM_PAYLOAD_TESTS=1 BRANCH_PROTECTION=0"

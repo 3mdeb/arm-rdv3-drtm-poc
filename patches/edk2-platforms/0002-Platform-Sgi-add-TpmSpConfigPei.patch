@@ -1,36 +1,39 @@
-From 7525976c5ced81df7053f28562f71a1ff06ebedb Mon Sep 17 00:00:00 2001
+From fbb607364a4cb45f669116510cb470c83aaf4b8a Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Fri, 2 Oct 2026 12:20:21 +0200
-Subject: [PATCH 2/4] Platform/Sgi: add El3FtpmConfigPei
+Subject: [PATCH 2/4] Platform/Sgi: add TpmSpConfigPei
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
 
 Replaces Tcg2ConfigPei, which selects a TPM 1.2 device by default.
-Selects the TPM 2.0 device instance if the EL3 fTPM answers, none
-otherwise.
+Selects the TPM 2.0 device instance if the TPM secure partition answers,
+none otherwise.
 
 Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
 ---
- .../El3FtpmConfigPei/El3FtpmConfigPei.c       | 96 +++++++++++++++++++
- .../El3FtpmConfigPei/El3FtpmConfigPei.inf     | 52 ++++++++++
+ .../Drivers/TpmSpConfigPei/TpmSpConfigPei.c   | 96 +++++++++++++++++++
+ .../Drivers/TpmSpConfigPei/TpmSpConfigPei.inf | 52 ++++++++++
  2 files changed, 148 insertions(+)
- create mode 100644 Platform/ARM/SgiPkg/Drivers/El3FtpmConfigPei/El3FtpmConfigPei.c
- create mode 100644 Platform/ARM/SgiPkg/Drivers/El3FtpmConfigPei/El3FtpmConfigPei.inf
+ create mode 100644 Platform/ARM/SgiPkg/Drivers/TpmSpConfigPei/TpmSpConfigPei.c
+ create mode 100644 Platform/ARM/SgiPkg/Drivers/TpmSpConfigPei/TpmSpConfigPei.inf
 
-diff --git a/Platform/ARM/SgiPkg/Drivers/El3FtpmConfigPei/El3FtpmConfigPei.c b/Platform/ARM/SgiPkg/Drivers/El3FtpmConfigPei/El3FtpmConfigPei.c
+diff --git a/Platform/ARM/SgiPkg/Drivers/TpmSpConfigPei/TpmSpConfigPei.c b/Platform/ARM/SgiPkg/Drivers/TpmSpConfigPei/TpmSpConfigPei.c
 new file mode 100644
-index 00000000..ea2d1770
+index 00000000..8a723471
 --- /dev/null
-+++ b/Platform/ARM/SgiPkg/Drivers/El3FtpmConfigPei/El3FtpmConfigPei.c
++++ b/Platform/ARM/SgiPkg/Drivers/TpmSpConfigPei/TpmSpConfigPei.c
 @@ -0,0 +1,96 @@
 +/** @file
-+  TPM device selection for the TF-A EL3 firmware TPM on RD-V3 (proof of
-+  concept).
++  TPM device selection for the TF-A TPM secure partition on RD-V3 (proof
++  of concept).
 +
 +  Replaces SecurityPkg Tcg2ConfigPei: that module defaults to a TPM 1.2
 +  device when auto detection is disabled, and its auto detection probes the
-+  TIS/PTP registers, which the CRB interface with the Arm SMC start method
++  TIS/PTP registers, which the CRB interface with the Arm FF-A start method
 +  does not implement.
 +
-+  Copyright (c) 2025, 3mdeb. All rights reserved.
++  Copyright (c) 2025-2026, 3mdeb. All rights reserved.
 +
 +  SPDX-License-Identifier: BSD-2-Clause-Patent
 +**/
@@ -69,7 +72,7 @@ index 00000000..ea2d1770
 +**/
 +EFI_STATUS
 +EFIAPI
-+El3FtpmConfigPeimEntryPoint (
++TpmSpConfigPeimEntryPoint (
 +  IN       EFI_PEI_FILE_HANDLE  FileHandle,
 +  IN CONST EFI_PEI_SERVICES     **PeiServices
 +  )
@@ -80,13 +83,13 @@ index 00000000..ea2d1770
 +  VOID            *Hob;
 +
 +  //
-+  // The CRB is only programmed when TF-A was built with the fTPM
++  // The FF-A calls fail and the CRB is not programmed without the TPM SP
 +  //
 +  if (EFI_ERROR (Tpm2RequestUseTpm ())) {
-+    DEBUG ((DEBUG_WARN, "%a: EL3 fTPM not found\n", __func__));
++    DEBUG ((DEBUG_WARN, "%a: TPM SP not found\n", __func__));
 +    Instance = &gEfiTpmDeviceInstanceNoneGuid;
 +  } else {
-+    DEBUG ((DEBUG_INFO, "%a: EL3 fTPM (TPM 2.0, CRB/SMC)\n", __func__));
++    DEBUG ((DEBUG_INFO, "%a: TPM SP (TPM 2.0, CRB/FF-A)\n", __func__));
 +    Instance = &gEfiTpmDeviceInstanceTpm20DtpmGuid;
 +  }
 +
@@ -117,16 +120,16 @@ index 00000000..ea2d1770
 +
 +  return Status;
 +}
-diff --git a/Platform/ARM/SgiPkg/Drivers/El3FtpmConfigPei/El3FtpmConfigPei.inf b/Platform/ARM/SgiPkg/Drivers/El3FtpmConfigPei/El3FtpmConfigPei.inf
+diff --git a/Platform/ARM/SgiPkg/Drivers/TpmSpConfigPei/TpmSpConfigPei.inf b/Platform/ARM/SgiPkg/Drivers/TpmSpConfigPei/TpmSpConfigPei.inf
 new file mode 100644
-index 00000000..e720e029
+index 00000000..f41b5950
 --- /dev/null
-+++ b/Platform/ARM/SgiPkg/Drivers/El3FtpmConfigPei/El3FtpmConfigPei.inf
++++ b/Platform/ARM/SgiPkg/Drivers/TpmSpConfigPei/TpmSpConfigPei.inf
 @@ -0,0 +1,52 @@
 +## @file
-+#  TPM device selection for the TF-A EL3 firmware TPM on RD-V3 (PoC).
++#  TPM device selection for the TF-A TPM secure partition on RD-V3 (PoC).
 +#
-+#  Copyright (c) 2025, 3mdeb. All rights reserved.
++#  Copyright (c) 2025-2026, 3mdeb. All rights reserved.
 +#
 +#  SPDX-License-Identifier: BSD-2-Clause-Patent
 +#
@@ -134,14 +137,14 @@ index 00000000..e720e029
 +
 +[Defines]
 +  INF_VERSION                    = 0x0001001B
-+  BASE_NAME                      = El3FtpmConfigPei
++  BASE_NAME                      = TpmSpConfigPei
 +  FILE_GUID                      = 6e1a6c5b-3b54-4e77-9d2b-8a34f1c0e5d2
 +  MODULE_TYPE                    = PEIM
 +  VERSION_STRING                 = 1.0
-+  ENTRY_POINT                    = El3FtpmConfigPeimEntryPoint
++  ENTRY_POINT                    = TpmSpConfigPeimEntryPoint
 +
 +[Sources]
-+  El3FtpmConfigPei.c
++  TpmSpConfigPei.c
 +
 +[Packages]
 +  MdeModulePkg/MdeModulePkg.dec
@@ -175,3 +178,6 @@ index 00000000..e720e029
 +[Depex]
 +  # The CRB pages are mapped by the post-memory MMU configuration
 +  gEfiPeiMemoryDiscoveredPpiGuid
+-- 
+2.55.0
+

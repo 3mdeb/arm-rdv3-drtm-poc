@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: BSD-3-Clause
 #
-# Generate a test CA for the EL3 fTPM EK certificates.
+# Generate a test CA for the EK certificates of the TPM secure partition.
 #
 #   gen-ek-ca.sh [out-dir]     (default: keys/ next to this script's parent)
 #
 # Writes ek-ca.key (ECC NIST P-384, SEC1 PEM) and ek-ca.crt (self-signed,
-# 100 years). BL31 embeds the private key and signs the EK certificate with it
-# on every cold boot, so this CA is only good for a proof of concept: anyone
+# 100 years). The TPM SP embeds the private key and signs the EK certificate
+# with it on every cold boot, so this CA is only good for a proof of concept: anyone
 # with the firmware image can issue EK certificates. Verifiers trust ek-ca.crt.
 #
 # Existing files are not overwritten.

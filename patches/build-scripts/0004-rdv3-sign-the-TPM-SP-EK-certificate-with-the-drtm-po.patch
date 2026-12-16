@@ -1,0 +1,40 @@
+From 7a21f979ec631a21b2587819ab6fcda6d29afea8 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 16 Dec 2026 11:12:29 +0100
+Subject: [PATCH 4/5] rdv3: sign the TPM SP EK certificate with the drtm-poc
+ test CA
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+With the TPM SP, build the EK certificate provisioning of the SP with
+the drtm-poc test CA, drtm-poc/keys/ek-ca.{key,crt}. PLAT_FTPM_EK_CA_DIR
+takes another CA directory, empty to disable the EK certificate.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ configs/rdv3/rdv3 | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/configs/rdv3/rdv3 b/configs/rdv3/rdv3
+index 102e1f6..979863e 100755
+--- a/configs/rdv3/rdv3
++++ b/configs/rdv3/rdv3
+@@ -113,6 +113,14 @@ TS_CMAKE_FLAGS=""
+ if [ "$TPM_SP_ENABLED" == "1" ]; then
+ 	TF_A_BUILD_FLAGS="$TF_A_BUILD_FLAGS NRD_TPM_SP=1"
+ 	BUILD_SCRIPTS="${BUILD_SCRIPTS} build-trusted-services.sh"
++	# EK certificate: the SP creates the ECC P-384 EK on every cold boot and
++	# stores an EK certificate signed by this CA in NV (the CA key is built
++	# into the SP, so it must be a test CA). PLAT_FTPM_EK_CA_DIR= (empty)
++	# disables it, and the firmware AK with it.
++	FTPM_EK_CA_DIR=${PLAT_FTPM_EK_CA_DIR-$TOP_DIR/drtm-poc/keys}
++	if [ -n "$FTPM_EK_CA_DIR" ]; then
++		TS_CMAKE_FLAGS="$TS_CMAKE_FLAGS -DCFG_FTPM_EK_CA_KEY=$FTPM_EK_CA_DIR/ek-ca.key -DCFG_FTPM_EK_CA_CERT=$FTPM_EK_CA_DIR/ek-ca.crt"
++	fi
+ fi
+ 
+ # DRTM service in BL31 (TF-A experimental feature). Enable with PLAT_ENABLE_DRTM=1;
+-- 
+2.55.0
+

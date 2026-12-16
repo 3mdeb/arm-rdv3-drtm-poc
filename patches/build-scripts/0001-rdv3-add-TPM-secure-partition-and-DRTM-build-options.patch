@@ -1,0 +1,231 @@
+From 98917d7582c41e9de89b56ea122a09788aee9cdc Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 16 Dec 2026 11:12:07 +0100
+Subject: [PATCH 1/5] rdv3: add TPM secure partition and DRTM build options
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+PLAT_ENABLE_TPM_SP=1 builds the Trusted Services fTPM SP (rdv3-sp
+deployment of $TOP_DIR/trusted-services) with the new
+build-trusted-services.sh, packages it after StMM as the second SP of
+the FIP (also --sp-pkg2 of the SiP SP content certificate), builds TF-A
+with NRD_TPM_SP=1 and EDK2 with -D EDK2_ENABLE_TPM_SP=TRUE. The SP needs
+the S-EL2 SPMC (Hafnium). PLAT_ENABLE_DRTM=1 builds TF-A with
+DRTM_SUPPORT=1.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ build-target-bins.sh      |  14 +++++
+ build-trusted-services.sh | 105 ++++++++++++++++++++++++++++++++++++++
+ configs/rdv3/rdv3         |  29 +++++++++++
+ 3 files changed, 148 insertions(+)
+ create mode 100755 build-trusted-services.sh
+
+diff --git a/build-target-bins.sh b/build-target-bins.sh
+index 322e5ef..8572a0a 100755
+--- a/build-target-bins.sh
++++ b/build-target-bins.sh
+@@ -294,6 +294,7 @@ do_package()
+ 				local target_name=TARGET_$target[output]
+ 				local sp_fip_param=
+ 				local sp_cert_param=
++				local ts_sp_out=
+ 				local tos_config_fip_param=
+ 
+ 
+@@ -309,6 +310,13 @@ do_package()
+ 					local sp_package_out=${OUTDIR}/${!tf_a_out}/stmm.pkg
+ 					local sptool=$TOP_DIR/$TF_A_PATH/tools/sptool/sptool.py
+ 					python3 $sptool -i $sp_image_path:$sp_manifest_path --pm-offset 4096 --img-offset 8192 -o $sp_package_out
++
++					# Trusted Services SP (the TPM SP): the second SP package,
++					# after StMM, as in tb_fw_config
++					if [ "$TS_BUILD_ENABLED" == "1" ]; then
++						ts_sp_out=${OUTDIR}/${!tf_a_out}/${TS_SP_NAME}.pkg
++						python3 $sptool -i ${OUTDIR}/${TS_SP_NAME}.bin:${OUTDIR}/${TS_SP_NAME}_manifest.dtb --pm-offset 4096 --img-offset 8192 -o $ts_sp_out
++					fi
+ 				fi
+ 
+ 				#Skip hw-configuration for fvp.
+@@ -361,6 +369,9 @@ do_package()
+ 					bl32_fip_param="${bl32_param_id} ${OUTDIR}/hafnium.bin"
+ 					if [ "${sp_out}" != "" ]; then
+ 						sp_fip_param=" --blob uuid=eaba83d8-baaf-4eaf-8144-f7fdcbe544a7,file=${sp_out} --sip-sp-cert ${sp_cert_out}"
++						if [ "${ts_sp_out}" != "" ]; then
++							sp_fip_param="${sp_fip_param} --blob uuid=${TS_SP_UUID},file=${ts_sp_out}"
++						fi
+ 					fi
+ 				fi
+ 
+@@ -404,6 +415,9 @@ do_package()
+                         fi
+ 						if [ "${sp_out}" != "" ]; then
+ 							sp_cert_param=" --sp-pkg1 ${sp_out} --sip-sp-cert ${sp_cert_out}"
++							if [ "${ts_sp_out}" != "" ]; then
++								sp_cert_param="${sp_cert_param} --sp-pkg2 ${ts_sp_out}"
++							fi
+ 						fi
+ 					fi
+ 
+diff --git a/build-trusted-services.sh b/build-trusted-services.sh
+new file mode 100755
+index 0000000..486e4cb
+--- /dev/null
++++ b/build-trusted-services.sh
+@@ -0,0 +1,105 @@
++#!/usr/bin/env bash
++
++# Copyright (c) 2026, 3mdeb. All rights reserved.
++#
++# Redistribution and use in source and binary forms, with or without
++# modification, are permitted provided that the following conditions are met:
++#
++# Redistributions of source code must retain the above copyright notice, this
++# list of conditions and the following disclaimer.
++#
++# Redistributions in binary form must reproduce the above copyright notice,
++# this list of conditions and the following disclaimer in the documentation
++# and/or other materials provided with the distribution.
++#
++# Neither the name of ARM nor the names of its contributors may be used
++# to endorse or promote products derived from this software without specific
++# prior written permission.
++#
++# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++# ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
++# LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
++# CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
++# SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
++# INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
++# CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
++# ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
++# POSSIBILITY OF SUCH DAMAGE.
++#
++# Builds a Trusted Services secure partition: the fTPM SP of the DRTM PoC
++# (ms-tpm-20-ref on Mbed TLS, at S-EL0 under Hafnium), and packages its image
++# and its FF-A manifest (compiled to a DTB) for build-target-bins.sh, which
++# makes the SP package and adds it to the FIP.
++#
++# The CMake configuration fetches the external components (Mbed TLS,
++# ms-tpm-20-ref, newlib, ...) with git, so the first build needs network
++# access.
++#
++# This script uses the following environment variables from the variant
++#
++# TOP_DIR - workspace root directory
++# TS_BUILD_ENABLED - Flag to enable building of the Trusted Services SP
++# TS_PATH - sub-directory containing the Trusted Services repo
++# TS_SP_CONFIG - deployment configuration to build, relative to TS_PATH
++# TS_SP_UUID - UUID of the SP, the name of its image and manifest
++# TS_SP_NAME - name of the packaged files, in OUTDIR (<name>.bin and
++#              <name>_manifest.dtb)
++# TS_BUILD_TYPE - CMake build type
++# TS_CMAKE_FLAGS - additional CMake options
++#
++
++ts_build_dir ()
++{
++	echo "$TOP_DIR/$TS_PATH/build/$TS_SP_NAME"
++}
++
++do_build ()
++{
++	if [ "$TS_BUILD_ENABLED" == "1" ]; then
++		local build_dir=$(ts_build_dir)
++
++		echo
++		echo -e "${GREEN}Building Trusted Services $TS_SP_NAME SP on [`date`]${NORMAL}"
++		echo
++		set -x
++		CROSS_COMPILE=${AARCH64_TARGET}- cmake \
++			-S $TOP_DIR/$TS_PATH/$TS_SP_CONFIG -B $build_dir \
++			-DCMAKE_BUILD_TYPE=$TS_BUILD_TYPE \
++			-DCMAKE_INSTALL_PREFIX=$build_dir/install \
++			${TS_CMAKE_FLAGS}
++		cmake --build $build_dir --parallel $PARALLELISM
++		cmake --install $build_dir
++		{ set +x;  } 2> /dev/null
++	fi
++}
++
++do_clean ()
++{
++	if [ "$TS_BUILD_ENABLED" == "1" ]; then
++		echo
++		echo -e "${RED}Cleaning Trusted Services $TS_SP_NAME SP on [`date`]${NORMAL}"
++		echo
++		set -x
++		rm -rf $(ts_build_dir)
++		{ set +x;  } 2> /dev/null
++	fi
++}
++
++do_package ()
++{
++	if [ "$TS_BUILD_ENABLED" == "1" ]; then
++		local install_dir=$(ts_build_dir)/install/sp
++
++		echo "Packaging Trusted Services $TS_SP_NAME SP... $VARIANT";
++		mkdir -p ${OUTDIR}
++		cp $install_dir/bin/$TS_SP_UUID.bin ${OUTDIR}/$TS_SP_NAME.bin
++		# The manifest is preprocessed by the TS build
++		dtc -I dts -O dtb -o ${OUTDIR}/${TS_SP_NAME}_manifest.dtb \
++			$install_dir/manifest/$TS_SP_UUID.dts
++	fi
++}
++
++DIR=$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )
++source $DIR/framework.sh $@
+diff --git a/configs/rdv3/rdv3 b/configs/rdv3/rdv3
+index bf79312..9edd8b9 100755
+--- a/configs/rdv3/rdv3
++++ b/configs/rdv3/rdv3
+@@ -85,6 +85,32 @@ TF_A_BUILD_VARIANT="rdv3"
+ TF_A_BUILD_FLAGS="$TF_A_BUILD_FLAGS NRD_PLATFORM_VARIANT=$TF_A_PLATFORM_VARIANT"
+ TF_A_SP_LAYOUT_FILE="${DIR}/sp_metadata/${TF_A_PLATS}/${TF_A_PLATS}_sp_layout.json"
+ 
++# Firmware TPM in a secure partition (PoC): the Trusted Services fTPM SP
++# (ms-tpm-20-ref on Mbed TLS) at S-EL0 under Hafnium, reached with the CRB over
++# FF-A interface (Arm DEN0138), described to the OS in ACPI. BL31 is its
++# D-CRTM for DRTM, at locality 4. Enable with PLAT_ENABLE_TPM_SP=1. Needs the
++# Trusted Services repository in $TOP_DIR/trusted-services, with the drtm-poc
++# patches, and the S-EL2 SPMC (Hafnium).
++TPM_SP_ENABLED=${PLAT_ENABLE_TPM_SP:-0}
++TS_BUILD_ENABLED=$TPM_SP_ENABLED
++TS_PATH=trusted-services
++TS_SP_CONFIG=deployments/ftpm/config/rdv3-sp
++TS_SP_UUID=17b862a4-1806-4faf-86b3-089a58353861
++TS_SP_NAME=ftpm
++TS_BUILD_TYPE=MinSizWithDebInfo
++TS_CMAKE_FLAGS=""
++if [ "$TPM_SP_ENABLED" == "1" ]; then
++	TF_A_BUILD_FLAGS="$TF_A_BUILD_FLAGS NRD_TPM_SP=1"
++	BUILD_SCRIPTS="${BUILD_SCRIPTS} build-trusted-services.sh"
++fi
++
++# DRTM service in BL31 (TF-A experimental feature). Enable with PLAT_ENABLE_DRTM=1;
++# combine with PLAT_ENABLE_TPM_SP=1 to extend the measurements into PCR17/PCR18
++# of the TPM SP.
++if [ "${PLAT_ENABLE_DRTM:-0}" == "1" ]; then
++	TF_A_BUILD_FLAGS="$TF_A_BUILD_FLAGS DRTM_SUPPORT=1"
++fi
++
+ if [ "${RMM_BUILD_ENABLED}" == "1" ]; then
+ 	TF_A_BUILD_FLAGS="${TF_A_BUILD_FLAGS} ENABLE_RME=1 RMM=$TOP_DIR/rmm COT=cca PLAT_MHU_VERSION=3 MEASURED_BOOT=1"
+ 	TF_A_TOOLS_BUILD_FLAGS="COT=cca"
+@@ -136,6 +162,9 @@ UEFI_PLAT_rdv3[platname]="RdV3"
+ UEFI_PLAT_rdv3[dsc]="Platform/ARM/SgiPkg/RdV3/RdV3.dsc"
+ UEFI_PLAT_rdv3[output]=css-common
+ UEFI_PLAT_rdv3[defines]="-D EDK2_PLAT=rdv3 -D VALIDATION_LVL=$VALIDATION_LVL"
++if [ "$TPM_SP_ENABLED" == "1" ]; then
++	UEFI_PLAT_rdv3[defines]="${UEFI_PLAT_rdv3[defines]} -D EDK2_ENABLE_TPM_SP=TRUE"
++fi
+ if [ "$TF_A_RAS_FW_FIRST" == "1" ]; then
+ 	UEFI_PLAT_rdv3[defines]="${UEFI_PLAT_rdv3[defines]} -D EDK2_ENABLE_HEST -D EDK2_ENABLE_GHES_MM -D EDK2_ENABLE_SDEI"
+ fi
+-- 
+2.55.0
+

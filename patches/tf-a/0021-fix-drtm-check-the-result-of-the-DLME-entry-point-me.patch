@@ -1,7 +1,7 @@
-From b2c99418f075e44468b5d6be77f8bf20bca0cc60 Mon Sep 17 00:00:00 2001
+From ac972c865838a23b3895a7c571b48e3aa84537db Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Iwanicki?= <michal.iwanicki@3mdeb.com>
 Date: Wed, 28 Oct 2026 15:14:43 +0100
-Subject: [PATCH 23/36] fix(drtm): check the result of the DLME entry point
+Subject: [PATCH 21/34] fix(drtm): check the result of the DLME entry point
  measurement
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

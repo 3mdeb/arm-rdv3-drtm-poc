@@ -1,0 +1,960 @@
+From 627b107962b6519ef23fe1bd1312ad0eac1398a0 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 16 Dec 2026 11:04:22 +0100
+Subject: [PATCH 17/34] feat(rdv3): add the TPM secure partition
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Add NRD_TPM_SP (PoC, default 0): a firmware TPM in a secure partition,
+the Trusted Services fTPM SP (ms-tpm-20-ref on Mbed TLS, rdv3-sp
+deployment) at S-EL0 under the S-EL2 SPMC. The normal world reaches it
+with the CRB over FF-A interface (Arm DEN0138), so Linux (tpm_crb_ffa)
+and EDK2 drive it as a CRB TPM, ACPI start method 15. It needs
+SPD=spmd and SPMD_SPM_AT_SEL2=1.
+
+Memory, above 48MB in NRD_CSS_CARVEOUT_RESERVED:
+
+  0xF6C00000  4MB   Secure  TPM SP, vm2 of the SPMC, FF-A ID 0x8002
+  0xF7000000  4MB   Root    BL31 (NRD_BL31_IN_DRAM)
+  0xF7400000  16KB  NS      CRBs of localities 0-3
+  0xF7404000  4KB   Secure  CRB of locality 4
+  0xF7405000  4KB   Secure  BL31 - TPM SP handoff page
+
+NRD_BL31_IN_DRAM loads BL31 into DRAM instead of the trusted SRAM; it
+defaults to NRD_TPM_SP, for the larger BL31.
+The SPMC manifest takes the SP and its ranges out of the NS memory of
+the SPs.
+
+BL31:
+- fills the handoff page before the SPMC boots the SP: entropy (RNDR,
+  else the RSE, else the system counter on a model) since the SP has
+  no TRNG, whether RNDR is present, which the SP cannot read at S-EL0,
+  and room for the endorsement primary seed,
+- is the SPMD logical partition 0xFFC0, the only endpoint the SP allows
+  locality 4 (a normal world caller cannot use an SPMD logical
+  partition ID as its FF-A source). rdv3_tpm_sp_command() runs a TPM
+  command and rdv3_tpm_sp_drtm_hash() the HASH_START/DATA/END sequence
+  of a dynamic launch at locality 4, through the secure CRB, with FF-A
+  direct requests from EL3. ENABLE_SPMD_LP is forced on.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ .../common/include/nrd3/nrd_css_fw_def3.h     |  30 ++
+ .../common/include/nrd3/nrd_pas_def3.h        |  30 ++
+ .../common/include/nrd3/nrd_plat_arm_def3.h   |  69 +++-
+ plat/arm/board/neoverse_rd/common/nrd_plat3.c |   9 +
+ .../rdv3/fdts/rdv3_spmc_sp_manifest.dts       |  41 +-
+ .../platform/rdv3/fdts/rdv3_tb_fw_config.dts  |   7 +
+ .../platform/rdv3/include/rdv3_tpm_sp.h       |  84 ++++
+ .../neoverse_rd/platform/rdv3/platform.mk     |  32 ++
+ .../platform/rdv3/rdv3_bl2_setup.c            |   8 +
+ .../platform/rdv3/rdv3_bl31_setup.c           |  15 +-
+ .../neoverse_rd/platform/rdv3/rdv3_tpm_sp.c   | 391 ++++++++++++++++++
+ 11 files changed, 709 insertions(+), 7 deletions(-)
+ create mode 100644 plat/arm/board/neoverse_rd/platform/rdv3/include/rdv3_tpm_sp.h
+ create mode 100644 plat/arm/board/neoverse_rd/platform/rdv3/rdv3_tpm_sp.c
+
+diff --git a/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_css_fw_def3.h b/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_css_fw_def3.h
+index 0be676c3b..96d6bf6c8 100644
+--- a/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_css_fw_def3.h
++++ b/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_css_fw_def3.h
+@@ -125,6 +125,36 @@
+ 			MT_MEMORY | MT_RW | MT_SECURE)
+ #endif
+ 
++#if NRD_BL31_IN_DRAM
++/* BL2 loads BL31 into DRAM */
++#define NRD_CSS_BL31_DRAM_MMAP						\
++		MAP_REGION_FLAT(					\
++			NRD_BL31_DRAM_BASE,				\
++			NRD_BL31_DRAM_SIZE,				\
++			MT_MEMORY | MT_RW | EL3_PAS)
++#endif
++
++#if NRD_TPM_SP
++/* BL2 loads the TPM SP package */
++#define NRD_CSS_TPM_SP_MMAP						\
++		MAP_REGION_FLAT(					\
++			NRD_TPM_SP_BASE,				\
++			NRD_TPM_SP_SIZE,				\
++			MT_MEMORY | MT_RW | MT_SECURE)
++
++/*
++ * BL31: the locality 4 CRB and the handoff page, which the TPM SP maps as
++ * device memory
++ */
++#define NRD_CSS_TPM_SP_SHARED_MMAP					\
++		MAP_REGION_FLAT(					\
++			NRD_TPM_SP_CRB_S_BASE,				\
++			NRD_TPM_SP_CRB_S_SIZE +				\
++			NRD_TPM_SP_HANDOFF_SIZE,			\
++			MT_DEVICE | MT_RW | MT_SECURE |			\
++			MT_EXECUTE_NEVER)
++#endif
++
+ /*******************************************************************************
+  * Helper macros
+  ******************************************************************************/
+diff --git a/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_pas_def3.h b/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_pas_def3.h
+index 0681bcccf..642172c4d 100644
+--- a/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_pas_def3.h
++++ b/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_pas_def3.h
+@@ -525,6 +525,36 @@
+ 			GPT_GPI_SECURE)
+ #endif
+ 
++#if NRD_BL31_IN_DRAM
++#define NRD_PAS_BL31_DRAM						\
++		GPT_MAP_REGION_GRANULE(					\
++			NRD_BL31_DRAM_BASE,				\
++			NRD_BL31_DRAM_SIZE,				\
++			GPT_GPI_ROOT)
++#endif
++
++#if NRD_TPM_SP
++#define NRD_PAS_TPM_SP							\
++		GPT_MAP_REGION_GRANULE(					\
++			NRD_TPM_SP_BASE,				\
++			NRD_TPM_SP_SIZE,				\
++			GPT_GPI_SECURE)
++
++#define NRD_PAS_TPM_SP_CRB_NS						\
++		GPT_MAP_REGION_GRANULE(					\
++			NRD_TPM_SP_CRB_NS_BASE,				\
++			NRD_TPM_SP_CRB_NS_SIZE,				\
++			GPT_GPI_NS)
++
++/* Locality 4 CRB and handoff page */
++#define NRD_PAS_TPM_SP_SHARED						\
++		GPT_MAP_REGION_GRANULE(					\
++			NRD_TPM_SP_CRB_S_BASE,				\
++			NRD_TPM_SP_CRB_S_SIZE +				\
++			NRD_TPM_SP_HANDOFF_SIZE,			\
++			GPT_GPI_SECURE)
++#endif
++
+ #define NRD_PAS_RMM							\
+ 		GPT_MAP_REGION_GRANULE(					\
+ 			ARM_REALM_BASE,					\
+diff --git a/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_plat_arm_def3.h b/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_plat_arm_def3.h
+index fa46bab6a..0e03270a5 100644
+--- a/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_plat_arm_def3.h
++++ b/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_plat_arm_def3.h
+@@ -55,15 +55,31 @@
+  * also mapped. In BL31, for instance, three address regions on the remote
+  * chips are accessed - secure ram, css device and soc device regions.
+  */
++#if NRD_BL31_IN_DRAM || NRD_TPM_SP
++/*
++ * BL2: the BL31 image and the TPM SP in DRAM; BL31: the TPM SP secure CRB and
++ * handoff page. They need their own tables.
++ */
++# define NRD_TPM_SP_MMAP_ENTRIES	U(2)
++# define NRD_TPM_SP_XLAT_TABLES		U(4)
++#else
++# define NRD_TPM_SP_MMAP_ENTRIES	U(0)
++# define NRD_TPM_SP_XLAT_TABLES		U(0)
++#endif
++
+ #if defined(IMAGE_BL31)
+-#  define PLAT_ARM_MMAP_ENTRIES		(11 + ((NRD_CHIP_COUNT - 1) * 3))
+-#  define MAX_XLAT_TABLES		(11 + ((NRD_CHIP_COUNT - 1) * 3))
++#  define PLAT_ARM_MMAP_ENTRIES		(11 + ((NRD_CHIP_COUNT - 1) * 3) + \
++					 NRD_TPM_SP_MMAP_ENTRIES)
++#  define MAX_XLAT_TABLES		(11 + ((NRD_CHIP_COUNT - 1) * 3) + \
++					 NRD_TPM_SP_XLAT_TABLES)
+ #elif defined(IMAGE_BL32)
+ # define PLAT_ARM_MMAP_ENTRIES		U(8)
+ # define MAX_XLAT_TABLES		U(5)
+ #elif defined(IMAGE_BL2)
+-# define PLAT_ARM_MMAP_ENTRIES		(17 + (NRD_CHIP_COUNT - 1))
+-# define MAX_XLAT_TABLES		(12  + ((NRD_CHIP_COUNT - 1) * 2))
++# define PLAT_ARM_MMAP_ENTRIES		(17 + (NRD_CHIP_COUNT - 1) +	\
++					 NRD_TPM_SP_MMAP_ENTRIES)
++# define MAX_XLAT_TABLES		(12  + ((NRD_CHIP_COUNT - 1) * 2) + \
++					 NRD_TPM_SP_XLAT_TABLES)
+ #else
+ # define PLAT_ARM_MMAP_ENTRIES		U(7)
+ # define MAX_XLAT_TABLES		U(7)
+@@ -593,6 +609,17 @@
+  * BL31 specific defines.
+  ******************************************************************************/
+ 
++#if NRD_BL31_IN_DRAM
++#if RESET_TO_BL31
++#error "NRD_BL31_IN_DRAM is not supported with RESET_TO_BL31"
++#endif
++/* BL2 loads BL31 into a Root PAS region of NRD_CSS_CARVEOUT_RESERVED */
++#define BL31_BASE			NRD_BL31_DRAM_BASE
++#define BL31_PROGBITS_LIMIT		(NRD_BL31_DRAM_BASE +		\
++					 NRD_BL31_DRAM_SIZE)
++#define BL31_LIMIT			(NRD_BL31_DRAM_BASE +		\
++					 NRD_BL31_DRAM_SIZE)
++#else /* NRD_BL31_IN_DRAM */
+ /* Keep BL31 below BL2 in the Trusted SRAM.*/
+ #if RESET_TO_BL31
+ #define BL31_BASE			(0x63000)
+@@ -603,6 +630,7 @@
+ #endif
+ #define BL31_PROGBITS_LIMIT		BL2_BASE
+ #define BL31_LIMIT			(ARM_BL_RAM_BASE + ARM_BL_RAM_SIZE)
++#endif /* NRD_BL31_IN_DRAM */
+ 
+ /*
+  * The max number of regions like RO(code), coherent and data required by
+@@ -721,6 +749,39 @@
+ #define PLAT_ARM_SPMC_SIZE	(UL(1500 * 1024) + UL(0x300000) + UL(0x500000))
+ #define PLAT_ARM_SPMC_BASE	(RMM_BASE - PLAT_ARM_SPMC_SIZE)
+ 
++/*******************************************************************************
++ * BL31 in DRAM and TPM secure partition region defines.
++ ******************************************************************************/
++/*
++ * In NRD_CSS_CARVEOUT_RESERVED, 48MB above its base (the first 44MB are left
++ * free):
++ *
++ * 0xF6C00000 - 0xF6FFFFFF  4MB   Secure  TPM SP (NRD_TPM_SP)
++ * 0xF7000000 - 0xF73FFFFF  4MB   Root    BL31 (NRD_BL31_IN_DRAM)
++ * 0xF7400000 - 0xF7403FFF  16KB  NS      TPM CRB, localities 0-3
++ * 0xF7404000 - 0xF7404FFF  4KB   Secure  TPM CRB, locality 4 (BL31 only)
++ * 0xF7405000 - 0xF7405FFF  4KB   Secure  BL31 - TPM SP handoff page
++ *
++ * The TPM SP addresses are also in the Trusted Services rdv3-sp deployment
++ * of the fTPM SP, and the CRB address in the EDK2 ACPI tables (RdV3TpmSp.h).
++ */
++#define NRD_BL31_DRAM_BASE	(ARM_DRAM1_BASE + ARM_DRAM1_SIZE -	\
++				 NRD_CSS_DRAM1_CARVEOUT_SIZE +		\
++				 UL(0x03000000))
++#define NRD_BL31_DRAM_SIZE	UL(0x00400000)	/* 4MB */
++
++#define NRD_TPM_SP_SIZE		UL(0x00400000)	/* 4MB */
++#define NRD_TPM_SP_BASE		(NRD_BL31_DRAM_BASE - NRD_TPM_SP_SIZE)
++
++#define NRD_TPM_SP_CRB_NS_BASE	(NRD_BL31_DRAM_BASE + NRD_BL31_DRAM_SIZE)
++#define NRD_TPM_SP_CRB_NS_SIZE	UL(0x00004000)
++#define NRD_TPM_SP_CRB_S_BASE	(NRD_TPM_SP_CRB_NS_BASE +		\
++				 NRD_TPM_SP_CRB_NS_SIZE)
++#define NRD_TPM_SP_CRB_S_SIZE	UL(0x00001000)
++#define NRD_TPM_SP_HANDOFF_BASE	(NRD_TPM_SP_CRB_S_BASE +		\
++				 NRD_TPM_SP_CRB_S_SIZE)
++#define NRD_TPM_SP_HANDOFF_SIZE	UL(0x00001000)
++
+ /*******************************************************************************
+  * NRD_CSS_CARVEOUT_RESERVED region specific defines.
+  ******************************************************************************/
+diff --git a/plat/arm/board/neoverse_rd/common/nrd_plat3.c b/plat/arm/board/neoverse_rd/common/nrd_plat3.c
+index b9605b03c..5203e8208 100644
+--- a/plat/arm/board/neoverse_rd/common/nrd_plat3.c
++++ b/plat/arm/board/neoverse_rd/common/nrd_plat3.c
+@@ -42,6 +42,12 @@ const mmap_region_t plat_arm_mmap[] = {
+ #if SPD_spmd && SPMD_SPM_AT_SEL2
+ 	NRD_CSS_SPM_CORE_REGION_MMAP,
+ #endif
++#if NRD_BL31_IN_DRAM
++	NRD_CSS_BL31_DRAM_MMAP,
++#endif
++#if NRD_TPM_SP
++	NRD_CSS_TPM_SP_MMAP,
++#endif
+ #if TRUSTED_BOARD_BOOT && !RESET_TO_BL2
+ 	NRD_CSS_BL1_RW_MMAP,
+ #endif
+@@ -67,6 +73,9 @@ const mmap_region_t plat_arm_mmap[] = {
+ 	NRD_CSS_IO_VIRT_SMMUV3_MMAP,
+ #if RESET_TO_BL31
+ 	NRD_CSS_MAP_BL31_DTB,
++#endif
++#if NRD_TPM_SP
++	NRD_CSS_TPM_SP_SHARED_MMAP,
+ #endif
+ 	{0}
+ };
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/fdts/rdv3_spmc_sp_manifest.dts b/plat/arm/board/neoverse_rd/platform/rdv3/fdts/rdv3_spmc_sp_manifest.dts
+index 235738fea..261af34b1 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/fdts/rdv3_spmc_sp_manifest.dts
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/fdts/rdv3_spmc_sp_manifest.dts
+@@ -33,6 +33,16 @@
+ 			vcpu_count = <1>;
+ 			mem_size = <0x300000>;
+ 		};
++#if NRD_TPM_SP
++		/* Trusted Services fTPM SP, rdv3-sp deployment: ID 0x8002 */
++		vm2 {
++			is_ffa_partition;
++			debug_name = "ftpm";
++			load_address = <0xF6C00000>;
++			vcpu_count = <1>;
++			mem_size = <0x400000>;
++		};
++#endif
+ 	};
+ 
+ 	cpus {
+@@ -69,19 +79,46 @@
+ 		reg = /* Trusted DRAM for SPMC and SP */
+ 		      <0x0 0xfa889000 0x0 0x400000
+ 		      /* Trusted DRAM for SP Heap*/
+-		      0x0 0xfad00000 0x0 0x500000>;
++		      0x0 0xfad00000 0x0 0x500000
++#if NRD_TPM_SP
++		      /* TPM SP (NRD_TPM_SP_BASE) */
++		      0x0 0xf6c00000 0x0 0x400000
++#endif
++		      >;
+ 	};
+ 
+ 	memory@1 {
+ 		device_type = "ns-memory";
+ 		/* DRAM for SP NS mappings*/
++#if NRD_TPM_SP
++		/*
++		 * Without the TPM SP, BL31 and the TPM CRB / handoff pages
++		 * (0xF6C00000 - 0xF7405FFF)
++		 */
++		reg = <0x0 0x80000000 0x0 0x76C00000
++		      0x0 0xF7406000 0x0 0x01BDA000
++#else
+ 		reg = <0x0 0x80000000 0x0 0x78FE0000
++#endif
+ 		      /* CPER NS mappings*/
+ 		      0x0 0xFA879000 0x0 0x00010000>;
+ 	};
+ 	memory@2 {
+ 		device_type = "device-memory";
+ 		reg = /* AP Memory Expansion 2 - Secure Flash*/
+-		      <0x6 0x04000000 0x0 0x04000000>;
++		      <0x6 0x04000000 0x0 0x04000000
++#if NRD_TPM_SP
++		      /* TPM CRB of locality 4 and BL31 handoff page */
++		      0x0 0xF7404000 0x0 0x2000
++#endif
++		      >;
+ 	};
++#if NRD_TPM_SP
++
++	memory@3 {
++		device_type = "ns-device-memory";
++		/* TPM CRBs of localities 0-3 (NRD_TPM_SP_CRB_NS_BASE) */
++		reg = <0x0 0xF7400000 0x0 0x4000>;
++	};
++#endif
+ };
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/fdts/rdv3_tb_fw_config.dts b/plat/arm/board/neoverse_rd/platform/rdv3/fdts/rdv3_tb_fw_config.dts
+index 77c47250d..c21d52b1f 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/fdts/rdv3_tb_fw_config.dts
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/fdts/rdv3_tb_fw_config.dts
+@@ -33,5 +33,12 @@
+ 			load-address = <0xFAA00000>;
+ 			owner = "Plat";
+ 		};
++#if NRD_TPM_SP
++		ftpm {
++			uuid = "17b862a4-1806-4faf-86b3-089a58353861";
++			load-address = <0xF6C00000>;
++			owner = "Plat";
++		};
++#endif
+ 	};
+ };
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/include/rdv3_tpm_sp.h b/plat/arm/board/neoverse_rd/platform/rdv3/include/rdv3_tpm_sp.h
+new file mode 100644
+index 000000000..1d0e6e112
+--- /dev/null
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/include/rdv3_tpm_sp.h
+@@ -0,0 +1,84 @@
++/*
++ * Copyright (c) 2026, 3mdeb. All rights reserved.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++#ifndef RDV3_TPM_SP_H
++#define RDV3_TPM_SP_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#include <lib/utils_def.h>
++
++/*
++ * TPM secure partition (NRD_TPM_SP=1): the Trusted Services fTPM SP, rdv3-sp
++ * deployment, the second partition of the SPMC manifest (vm2).
++ */
++#define RDV3_TPM_SP_ID			U(0x8002)
++
++/*
++ * The SPMD logical partition of BL31 that talks to it: the D-CRTM, the only
++ * endpoint the SP allows locality 4 (CFG_FTPM_DRTM_ENDPOINT_ID of the SP).
++ * SPMD_LP_ID_START; a normal world caller cannot use an SPMD logical
++ * partition ID as its source.
++ */
++#define RDV3_TPM_SP_LP_ID		U(0xFFC0)
++
++/*
++ * Handoff page between BL31 and the TPM SP, at NRD_TPM_SP_HANDOFF_BASE. Keep
++ * in sync with ftpm_handoff.h of the SP.
++ */
++#define RDV3_TPM_HANDOFF_MAGIC		U(0x464f4854)	/* "THOF" */
++#define RDV3_TPM_HANDOFF_VERSION	U(1)
++
++/* Set by BL31 */
++#define RDV3_TPM_HANDOFF_EPS		BIT_32(0)
++#define RDV3_TPM_HANDOFF_ENTROPY	BIT_32(1)
++#define RDV3_TPM_HANDOFF_RNDR		BIT_32(2)
++/* Set by the SP */
++#define RDV3_TPM_HANDOFF_EK_DIGEST	BIT_32(16)
++#define RDV3_TPM_HANDOFF_AK_DIGEST	BIT_32(17)
++#define RDV3_TPM_HANDOFF_SP_DONE	BIT_32(31)
++
++#define RDV3_TPM_HANDOFF_EPS_MAX	U(64)
++#define RDV3_TPM_HANDOFF_ENTROPY_SIZE	U(64)
++#define RDV3_TPM_HANDOFF_DIGEST_SIZE	U(32)
++
++struct rdv3_tpm_handoff {
++	uint32_t magic;
++	uint32_t version;
++	uint32_t flags;
++	uint32_t eps_size;
++	uint8_t eps[RDV3_TPM_HANDOFF_EPS_MAX];
++	uint8_t entropy[RDV3_TPM_HANDOFF_ENTROPY_SIZE];
++	uint8_t ek_public_sha256[RDV3_TPM_HANDOFF_DIGEST_SIZE];
++	uint8_t ak_public_sha256[RDV3_TPM_HANDOFF_DIGEST_SIZE];
++};
++
++/*
++ * Fill the handoff page for the SP, before the SPMC boots: entropy, and the
++ * endorsement seed if eps is not NULL. rse_comms_ok tells whether the RSE can
++ * be asked for entropy.
++ */
++void rdv3_tpm_sp_setup(const uint8_t *eps, size_t eps_size, bool rse_comms_ok);
++
++/*
++ * Run a TPM command at locality 4, through the locality 4 CRB. Only from an
++ * SMC of the normal world (e.g. the DRTM dynamic launch), after the SPMC
++ * initialisation. Returns 0 and the response size, or a negative error.
++ */
++int rdv3_tpm_sp_command(const uint8_t *cmd, size_t cmd_size, uint8_t *rsp,
++			size_t rsp_max, size_t *rsp_size);
++
++/*
++ * Run the locality 4 hash sequence of a dynamic launch (HASH_START, HASH_DATA
++ * with data, HASH_END): the TPM resets PCR 17-22, increments its restart
++ * count and extends the digest of data into PCR 17 of every allocated bank.
++ * Same conditions as rdv3_tpm_sp_command(). Returns 0 or a negative error.
++ */
++int rdv3_tpm_sp_drtm_hash(const uint8_t *data, size_t size);
++
++#endif /* RDV3_TPM_SP_H */
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk b/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
+index 20fc89b7f..8dfe7b62d 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/platform.mk
+@@ -46,6 +46,38 @@ override NEED_BL2			:= no
+ override NEED_BL32			:= no
+ endif
+ 
++# TPM secure partition (PoC): the Trusted Services fTPM SP (ms-tpm-20-ref on
++# Mbed TLS) at S-EL0 under the S-EL2 SPMC, reached with the CRB over FF-A
++# interface (DEN0138). BL31 hands the SP its endorsement seed and entropy
++# and, as an SPMD logical partition, is the only endpoint allowed locality 4.
++NRD_TPM_SP				?= 0
++$(eval $(call assert_boolean,NRD_TPM_SP))
++$(eval $(call add_define,NRD_TPM_SP))
++
++# Load BL31 into DRAM (NRD_BL31_DRAM_BASE) instead of the trusted SRAM, for
++# the larger BL31 of the TPM SP builds (with DRTM, SPMD logical partitions
++# and the RSE clients).
++NRD_BL31_IN_DRAM			?= ${NRD_TPM_SP}
++$(eval $(call assert_boolean,NRD_BL31_IN_DRAM))
++$(eval $(call add_define,NRD_BL31_IN_DRAM))
++ifeq (${NRD_BL31_IN_DRAM},1)
++ifeq (${PLAT_RESET_TO_BL31},1)
++$(error NRD_BL31_IN_DRAM=1 is not supported with PLAT_RESET_TO_BL31=1)
++endif
++endif
++
++ifeq (${NRD_TPM_SP},1)
++ifneq (${SPD},spmd)
++$(error NRD_TPM_SP=1 needs SPD=spmd)
++endif
++ifneq (${SPMD_SPM_AT_SEL2},1)
++$(error NRD_TPM_SP=1 needs SPMD_SPM_AT_SEL2=1)
++endif
++# BL31 talks to the TPM SP as an SPMD logical partition
++override ENABLE_SPMD_LP			:= 1
++BL31_SOURCES		+=	plat/arm/board/neoverse_rd/platform/rdv3/rdv3_tpm_sp.c
++endif
++
+ # RD-V3 platform uses GIC-700 which is based on GICv4.1
+ GIC_ENABLE_V4_EXTN			:= 1
+ 
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl2_setup.c b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl2_setup.c
+index 0505b88ba..b26e81f6a 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl2_setup.c
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl2_setup.c
+@@ -61,6 +61,14 @@ static pas_region_t pas_regions[] = {
+ 	NRD_PAS_NS_DRAM,
+ #if SPD_spmd && SPMD_SPM_AT_SEL2
+ 	NRD_PAS_BL32,
++#endif
++#if NRD_BL31_IN_DRAM
++	NRD_PAS_BL31_DRAM,
++#endif
++#if NRD_TPM_SP
++	NRD_PAS_TPM_SP,
++	NRD_PAS_TPM_SP_CRB_NS,
++	NRD_PAS_TPM_SP_SHARED,
+ #endif
+ 	NRD_PAS_RMM,
+ 	NRD_PAS_L1GPT,
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl31_setup.c b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl31_setup.c
+index 00a6b0f8b..733ad1beb 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl31_setup.c
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl31_setup.c
+@@ -4,6 +4,8 @@
+  * SPDX-License-Identifier: BSD-3-Clause
+  */
+ 
++#include <stdbool.h>
++
+ #include <common/debug.h>
+ #include <drivers/arm/gic600_multichip.h>
+ #include <drivers/arm/rse_comms.h>
+@@ -16,6 +18,9 @@
+ #include <nrd_plat.h>
+ #include <nrd_variant.h>
+ #include <rdv3_rse_comms.h>
++#if NRD_TPM_SP
++#include <rdv3_tpm_sp.h>
++#endif
+ 
+ #define RT_OWNER 0
+ 
+@@ -187,6 +192,8 @@ void __init bl31_plat_arch_setup(void)
+ 
+ void bl31_platform_setup(void)
+ {
++	bool rse_comms_ok;
++
+ 	/*
+ 	 * Perform SMMUv3 GPT configuration for the GPC SMMU present in system
+ 	 * control block on RD-V3 platforms. This SMMUv3 initialization is
+@@ -240,9 +247,15 @@ void bl31_platform_setup(void)
+ #endif /* NRD_PLATFORM_VARIANT == 2 */
+ 	nrd_bl31_common_platform_setup();
+ 
+-	if (plat_rse_comms_init() != 0) {
++	rse_comms_ok = (plat_rse_comms_init() == 0);
++	if (!rse_comms_ok) {
+ 		WARN("Failed initializing AP-RSE comms.\n");
+ 	}
++
++#if NRD_TPM_SP
++	/* Before the SPMC boots the TPM SP */
++	rdv3_tpm_sp_setup(NULL, 0U, rse_comms_ok);
++#endif
+ }
+ 
+ #if RESET_TO_BL31
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_tpm_sp.c b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_tpm_sp.c
+new file mode 100644
+index 000000000..ad4fdbdda
+--- /dev/null
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_tpm_sp.c
+@@ -0,0 +1,391 @@
++/*
++ * Copyright (c) 2026, 3mdeb. All rights reserved.
++ *
++ * SPDX-License-Identifier: BSD-3-Clause
++ *
++ * BL31 side of the RD-V3 TPM secure partition (NRD_TPM_SP=1, PoC).
++ *
++ * The TPM is the Trusted Services fTPM SP at S-EL0 under the S-EL2 SPMC,
++ * reached with the CRB over FF-A interface (Arm DEN0138): the normal world
++ * uses the CRBs of localities 0-3 (NRD_TPM_SP_CRB_NS_BASE) and FF-A direct
++ * requests to the SP. BL31:
++ *
++ *  - fills a handoff page for the SP before the SPMC boots: entropy, which
++ *    the SP has no TRNG for, and the endorsement seed,
++ *  - is an SPMD logical partition, the only endpoint the SP allows locality
++ *    4: it reaches the locality 4 CRB (NRD_TPM_SP_CRB_S_BASE, secure) with
++ *    FF-A direct requests from EL3, as the D-CRTM of a DRTM dynamic launch.
++ */
++
++#include <assert.h>
++#include <errno.h>
++#include <stdbool.h>
++#include <string.h>
++
++#include <arch.h>
++#include <arch_helpers.h>
++#include <common/debug.h>
++#include <lib/el3_runtime/context_mgmt.h>
++#include <lib/mmio.h>
++#include <lib/spinlock.h>
++#include <lib/utils_def.h>
++#include <psa/client.h>
++#include <psa_manifest/sid.h>
++#include <rse_crypto_defs.h>
++#include <services/el3_spmd_logical_sp.h>
++#include <services/ffa_svc.h>
++
++#include <platform_def.h>
++#include <rdv3_tpm_sp.h>
++
++CASSERT(sizeof(struct rdv3_tpm_handoff) <= NRD_TPM_SP_HANDOFF_SIZE,
++	assert_rdv3_tpm_handoff_size);
++
++/*
++ * CRB registers (TCG PC Client Platform TPM Profile, CRB interface), with the
++ * data buffer layout of the Trusted Services CRB provider: the buffer at
++ * offset 0x80 fills the page of the locality.
++ */
++#define CRB_LOC_CTRL			U(0x08)
++#define CRB_CTRL_EXT			U(0x38)
++#define CRB_CTRL_START			U(0x4c)
++#define CRB_CTRL_CMD_SIZE		U(0x58)
++#define CRB_CTRL_CMD_LADDR		U(0x5c)
++#define CRB_CTRL_CMD_HADDR		U(0x60)
++#define CRB_DATA_BUFFER			U(0x80)
++#define CRB_DATA_BUFFER_SIZE		(NRD_TPM_SP_CRB_S_SIZE - CRB_DATA_BUFFER)
++
++#define CRB_START			BIT_32(0)
++#define LOC_CTRL_4_HASH_START		BIT_32(0)
++#define LOC_CTRL_4_HASH_DATA		BIT_32(1)
++#define LOC_CTRL_4_HASH_END		BIT_32(2)
++
++/* CRB over FF-A (DEN0138) */
++#define TPM_FUNC_START			U(0x0f000201)
++#define TPM_START_QUALIFIER_COMMAND	U(0)
++#define TPM_START_QUALIFIER_LOCALITY	U(1)
++#define TPM_STATUS_OK			U(0x05000001)
++#define TPM_DRTM_LOCALITY		U(4)
++
++#define TPM_HEADER_SIZE			U(10)
++
++/* UUID 4e219e6b-65cf-46a0-b3d2-e600f8ec1daa */
++#define RDV3_TPM_SP_LP_UUID						\
++	{ 0x4e219e6b, 0x65cf46a0, 0xb3d2e600, 0xf8ec1daa }
++
++static spinlock_t tpm_sp_lock;
++
++static uintptr_t crb_s(uintptr_t offset)
++{
++	return NRD_TPM_SP_CRB_S_BASE + offset;
++}
++
++static uintptr_t handoff(uintptr_t offset)
++{
++	return NRD_TPM_SP_HANDOFF_BASE + offset;
++}
++
++/* The pages are device memory: byte and aligned word accesses only */
++static void mmio_copy_to(uintptr_t dst, const uint8_t *src, size_t len)
++{
++	for (size_t i = 0U; i < len; i++) {
++		mmio_write_8(dst + i, src[i]);
++	}
++}
++
++static void mmio_copy_from(uint8_t *dst, uintptr_t src, size_t len)
++{
++	for (size_t i = 0U; i < len; i++) {
++		dst[i] = mmio_read_8(src + i);
++	}
++}
++
++static void mmio_clear(uintptr_t dst, size_t len)
++{
++	for (size_t i = 0U; i < len; i += sizeof(uint32_t)) {
++		mmio_write_32(dst + i, 0U);
++	}
++}
++
++/*******************************************************************************
++ * Handoff page
++ ******************************************************************************/
++
++/* RNDR, FEAT_RNG. Returns false when it has no entropy. */
++static bool rndr64(uint64_t *val)
++{
++	uint64_t ok;
++
++	__asm__ volatile("mrs	%0, s3_3_c2_c4_0\n"
++			 "cset	%1, ne\n"
++			 : "=r" (*val), "=r" (ok) : : "cc");
++	return ok != 0U;
++}
++
++static bool rndr_present(void)
++{
++	return EXTRACT(ID_AA64ISAR0_RNDR, read_id_aa64isar0_el1()) != 0U;
++}
++
++static bool entropy_from_rndr(uint8_t *buf, size_t len)
++{
++	for (size_t i = 0U; i < len; i += sizeof(uint64_t)) {
++		uint64_t val;
++		unsigned int retries = 0U;
++
++		while (!rndr64(&val)) {
++			if (++retries > 16U) {
++				return false;
++			}
++		}
++		memcpy(&buf[i], &val, MIN(sizeof(val), len - i));
++	}
++
++	return true;
++}
++
++/* psa_generate_random() of the RSE crypto service */
++static bool entropy_from_rse(uint8_t *buf, size_t len)
++{
++	for (size_t i = 0U; i < len; i += 32U) {
++		struct rse_crypto_pack_iovec iov = {
++			.function_id = RSE_CRYPTO_GENERATE_RANDOM_SID,
++		};
++		psa_invec in_vec[] = {
++			{ .base = &iov, .len = sizeof(iov) },
++		};
++		psa_outvec out_vec[] = {
++			{ .base = &buf[i], .len = MIN((size_t)32U, len - i) },
++		};
++		psa_status_t status;
++
++		do {
++			status = psa_call(RSE_CRYPTO_HANDLE, PSA_IPC_CALL,
++					  in_vec, ARRAY_SIZE(in_vec),
++					  out_vec, ARRAY_SIZE(out_vec));
++		} while (status == PSA_OPERATION_INCOMPLETE);
++
++		if (status != PSA_SUCCESS) {
++			return false;
++		}
++	}
++
++	return true;
++}
++
++/*
++ * PoC fallback without RNDR and RSE entropy, as the EL3 fTPM had: a
++ * xorshift generator mixed with the system counter. Not suitable beyond a
++ * model.
++ */
++static void entropy_from_counter(uint8_t *buf, size_t len)
++{
++	uint64_t state = read_cntpct_el0() ^ 0x9e3779b97f4a7c15ULL;
++
++	for (size_t i = 0U; i < len; i++) {
++		state ^= state << 13;
++		state ^= state >> 7;
++		state ^= state << 17;
++		state ^= read_cntpct_el0();
++		buf[i] = (uint8_t)(state >> 24);
++	}
++}
++
++void rdv3_tpm_sp_setup(const uint8_t *eps, size_t eps_size, bool rse_comms_ok)
++{
++	uint8_t entropy[RDV3_TPM_HANDOFF_ENTROPY_SIZE];
++	uint32_t flags = 0U;
++	const char *source;
++
++	mmio_clear(NRD_TPM_SP_HANDOFF_BASE, NRD_TPM_SP_HANDOFF_SIZE);
++
++	if (rndr_present()) {
++		/* The SP cannot read ID_AA64ISAR0_EL1 at S-EL0 */
++		flags |= RDV3_TPM_HANDOFF_RNDR;
++	}
++
++	if (rndr_present() && entropy_from_rndr(entropy, sizeof(entropy))) {
++		source = "RNDR";
++	} else if (rse_comms_ok &&
++		   entropy_from_rse(entropy, sizeof(entropy))) {
++		source = "RSE";
++	} else {
++		entropy_from_counter(entropy, sizeof(entropy));
++		source = "system counter (PoC only)";
++	}
++	mmio_copy_to(handoff(offsetof(struct rdv3_tpm_handoff, entropy)),
++		     entropy, sizeof(entropy));
++	(void)memset(entropy, 0, sizeof(entropy));
++	flags |= RDV3_TPM_HANDOFF_ENTROPY;
++
++	if ((eps != NULL) && (eps_size > 0U) &&
++	    (eps_size <= RDV3_TPM_HANDOFF_EPS_MAX)) {
++		mmio_copy_to(handoff(offsetof(struct rdv3_tpm_handoff, eps)),
++			     eps, eps_size);
++		mmio_write_32(handoff(offsetof(struct rdv3_tpm_handoff,
++					       eps_size)), (uint32_t)eps_size);
++		flags |= RDV3_TPM_HANDOFF_EPS;
++	}
++
++	mmio_write_32(handoff(offsetof(struct rdv3_tpm_handoff, flags)), flags);
++	mmio_write_32(handoff(offsetof(struct rdv3_tpm_handoff, version)),
++		      RDV3_TPM_HANDOFF_VERSION);
++	mmio_write_32(handoff(offsetof(struct rdv3_tpm_handoff, magic)),
++		      RDV3_TPM_HANDOFF_MAGIC);
++
++	INFO("TPM SP: handoff with entropy from %s%s\n", source,
++	     ((flags & RDV3_TPM_HANDOFF_EPS) != 0U) ? " and the EPS" : "");
++}
++
++/*******************************************************************************
++ * SPMD logical partition
++ ******************************************************************************/
++
++static bool tpm_sp_ready;
++
++static int32_t rdv3_tpm_sp_lp_init(void)
++{
++	uint32_t flags;
++
++	/* The SPMC has booted the SPs: the TPM SP has taken the handoff */
++	flags = mmio_read_32(handoff(offsetof(struct rdv3_tpm_handoff, flags)));
++	if ((flags & RDV3_TPM_HANDOFF_SP_DONE) == 0U) {
++		ERROR("TPM SP: not initialised\n");
++		return 0;
++	}
++
++	if ((mmio_read_32(crb_s(CRB_CTRL_CMD_LADDR)) !=
++	     (uint32_t)crb_s(CRB_DATA_BUFFER)) ||
++	    (mmio_read_32(crb_s(CRB_CTRL_CMD_HADDR)) !=
++	     (uint32_t)(crb_s(CRB_DATA_BUFFER) >> 32)) ||
++	    (mmio_read_32(crb_s(CRB_CTRL_CMD_SIZE)) != CRB_DATA_BUFFER_SIZE)) {
++		ERROR("TPM SP: unexpected locality 4 CRB layout\n");
++		return 0;
++	}
++
++	tpm_sp_ready = true;
++	INFO("TPM SP: ready, locality 4 for SPMD LP 0x%x\n", RDV3_TPM_SP_LP_ID);
++
++	/* A missing TPM must not stop the boot */
++	return 0;
++}
++
++DECLARE_SPMD_LOGICAL_PARTITION(
++	rdv3_tpm_sp_lp,
++	rdv3_tpm_sp_lp_init,
++	RDV3_TPM_SP_LP_ID,
++	RDV3_TPM_SP_LP_UUID,
++	FFA_PARTITION_DIRECT_REQ_SEND
++);
++
++/* TPM_FUNC_START of DEN0138 at locality 4, as an FF-A direct request */
++static int tpm_sp_start(uint32_t qualifier)
++{
++	struct ffa_value ret;
++	uint64_t ids = ((uint64_t)RDV3_TPM_SP_LP_ID << 16) | RDV3_TPM_SP_ID;
++	void *ns_ctx = cm_get_context(NON_SECURE);
++
++	if (!spmd_el3_ffa_msg_direct_req(ids, 0U, 0U, TPM_FUNC_START,
++					 qualifier, TPM_DRTM_LOCALITY, 0U,
++					 ns_ctx, &ret)) {
++		return -EIO;
++	}
++
++	if (is_ffa_error(&ret)) {
++		ERROR("TPM SP: FF-A error %d\n", (int)ret.arg2);
++		return -EIO;
++	}
++
++	if (!is_ffa_direct_msg_resp(&ret)) {
++		return -EIO;
++	}
++
++	/* DEN0138: the status in x4 */
++	if ((uint32_t)ret.arg4 != TPM_STATUS_OK) {
++		ERROR("TPM SP: start (qualifier %u) failed: 0x%x\n", qualifier,
++		      (uint32_t)ret.arg4);
++		return -EPERM;
++	}
++
++	return 0;
++}
++
++int rdv3_tpm_sp_command(const uint8_t *cmd, size_t cmd_size, uint8_t *rsp,
++			size_t rsp_max, size_t *rsp_size)
++{
++	uint8_t header[TPM_HEADER_SIZE];
++	uint32_t size;
++	int rc;
++
++	if (!tpm_sp_ready) {
++		return -ENODEV;
++	}
++
++	if ((cmd_size < TPM_HEADER_SIZE) || (cmd_size > CRB_DATA_BUFFER_SIZE) ||
++	    (rsp == NULL) || (rsp_size == NULL)) {
++		return -EINVAL;
++	}
++
++	spin_lock(&tpm_sp_lock);
++
++	mmio_copy_to(crb_s(CRB_DATA_BUFFER), cmd, cmd_size);
++	mmio_write_32(crb_s(CRB_CTRL_START), CRB_START);
++
++	rc = tpm_sp_start(TPM_START_QUALIFIER_COMMAND);
++	if ((rc == 0) &&
++	    ((mmio_read_32(crb_s(CRB_CTRL_START)) & CRB_START) != 0U)) {
++		rc = -EIO;
++	}
++
++	if (rc == 0) {
++		mmio_copy_from(header, crb_s(CRB_DATA_BUFFER), sizeof(header));
++		size = ((uint32_t)header[2] << 24) | ((uint32_t)header[3] << 16) |
++		       ((uint32_t)header[4] << 8) | header[5];
++		if ((size < TPM_HEADER_SIZE) || (size > CRB_DATA_BUFFER_SIZE)) {
++			rc = -EIO;
++		} else if (size > rsp_max) {
++			rc = -ENOMEM;
++		} else {
++			mmio_copy_from(rsp, crb_s(CRB_DATA_BUFFER), size);
++			*rsp_size = size;
++		}
++	}
++
++	spin_unlock(&tpm_sp_lock);
++
++	return rc;
++}
++
++int rdv3_tpm_sp_drtm_hash(const uint8_t *data, size_t size)
++{
++	int rc;
++
++	if (!tpm_sp_ready) {
++		return -ENODEV;
++	}
++
++	if ((data == NULL) || (size == 0U) || (size > CRB_DATA_BUFFER_SIZE)) {
++		return -EINVAL;
++	}
++
++	spin_lock(&tpm_sp_lock);
++
++	mmio_copy_to(crb_s(CRB_DATA_BUFFER), data, size);
++	mmio_write_64(crb_s(CRB_CTRL_EXT), size);
++	mmio_write_32(crb_s(CRB_LOC_CTRL), LOC_CTRL_4_HASH_START |
++		      LOC_CTRL_4_HASH_DATA | LOC_CTRL_4_HASH_END);
++
++	rc = tpm_sp_start(TPM_START_QUALIFIER_LOCALITY);
++	if ((rc == 0) && ((mmio_read_32(crb_s(CRB_LOC_CTRL)) &
++			   (LOC_CTRL_4_HASH_START | LOC_CTRL_4_HASH_DATA |
++			    LOC_CTRL_4_HASH_END)) != 0U)) {
++		rc = -EIO;
++	}
++
++	/* Do not leave the DCE digest in the CRB */
++	mmio_clear(crb_s(CRB_DATA_BUFFER), round_up(size, sizeof(uint32_t)));
++
++	spin_unlock(&tpm_sp_lock);
++
++	return rc;
++}
+-- 
+2.55.0
+

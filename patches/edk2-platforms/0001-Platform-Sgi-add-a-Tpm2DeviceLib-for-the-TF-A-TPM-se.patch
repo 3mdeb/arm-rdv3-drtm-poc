@@ -1,0 +1,411 @@
+From d72cc4ef673c80d05535fbe73cf61b08d89d2a0f Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 16 Dec 2026 11:14:48 +0100
+Subject: [PATCH 1/4] Platform/Sgi: add a Tpm2DeviceLib for the TF-A TPM secure
+ partition
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Add Tpm2DeviceLibCrbFfa, a TPM2 device library for the TPM secure
+partition of the TF-A RD-V3 platform (NRD_TPM_SP=1), the Trusted Services
+fTPM SP. It uses the TCG CRB interface of locality 0 with the Arm FF-A
+start method (Arm DEN0138, ACPI TPM2 start method 15): the command is
+copied into the CRB buffer, CRB START is set and an FF-A direct request
+(TPM_START, command) to the SP has it execute the command.
+
+The library negotiates FF-A v1.1, the version MmCommunicationDxe and
+Linux use, and gets the FF-A ID of the caller on each call, since PEI
+modules have no writable globals.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ Platform/ARM/SgiPkg/Include/RdV3TpmSp.h       |  37 +++
+ .../Tpm2DeviceLibCrbFfa/Tpm2DeviceLibCrbFfa.c | 290 ++++++++++++++++++
+ .../Tpm2DeviceLibCrbFfa.inf                   |  33 ++
+ 3 files changed, 360 insertions(+)
+ create mode 100644 Platform/ARM/SgiPkg/Include/RdV3TpmSp.h
+ create mode 100644 Platform/ARM/SgiPkg/Library/Tpm2DeviceLibCrbFfa/Tpm2DeviceLibCrbFfa.c
+ create mode 100644 Platform/ARM/SgiPkg/Library/Tpm2DeviceLibCrbFfa/Tpm2DeviceLibCrbFfa.inf
+
+diff --git a/Platform/ARM/SgiPkg/Include/RdV3TpmSp.h b/Platform/ARM/SgiPkg/Include/RdV3TpmSp.h
+new file mode 100644
+index 00000000..4685520a
+--- /dev/null
++++ b/Platform/ARM/SgiPkg/Include/RdV3TpmSp.h
+@@ -0,0 +1,37 @@
++/** @file
++  TPM secure partition interface on RD-V3 (proof of concept).
++
++  The TPM is the Trusted Services fTPM SP at S-EL0 under the S-EL2 SPMC,
++  reached through the TCG Command Response Buffer interface with the Arm
++  FF-A start method (Arm DEN0138, ACPI TPM2 start method 15). The values
++  must match the TF-A build with NRD_TPM_SP=1 (NRD_TPM_SP_CRB_NS_BASE) and
++  the Trusted Services rdv3-sp deployment of the fTPM SP.
++
++  Copyright (c) 2025-2026, 3mdeb. All rights reserved.
++
++  SPDX-License-Identifier: BSD-2-Clause-Patent
++**/
++
++#ifndef RDV3_TPM_SP_H_
++#define RDV3_TPM_SP_H_
++
++// CRBs of localities 0-3 in DRAM, outside of the memory reported to the OS
++#define RDV3_TPM_SP_CRB_BASE          0xF7400000
++#define RDV3_TPM_SP_CRB_SIZE          0x4000
++#define RDV3_TPM_SP_CRB_CTRL_OFFSET   0x40
++// Command/response buffer of locality 0: the rest of its page
++#define RDV3_TPM_SP_CRB_BUF_OFFSET    0x80
++#define RDV3_TPM_SP_CRB_BUF_SIZE      0xF80
++
++// FF-A partition ID of the TPM SP (vm2 of the SPMC manifest)
++#define RDV3_TPM_SP_PARTITION_ID      0x8002
++
++// TPM service of DEN0138
++#define RDV3_TPM_SP_FFA_VERSION_MAJOR    1
++#define RDV3_TPM_SP_FFA_VERSION_MINOR    1
++#define RDV3_TPM_SP_FUNC_START           0x0F000201
++#define RDV3_TPM_SP_START_COMMAND        0
++#define RDV3_TPM_SP_START_LOCALITY       1
++#define RDV3_TPM_SP_STATUS_OK            0x05000001
++
++#endif // RDV3_TPM_SP_H_
+diff --git a/Platform/ARM/SgiPkg/Library/Tpm2DeviceLibCrbFfa/Tpm2DeviceLibCrbFfa.c b/Platform/ARM/SgiPkg/Library/Tpm2DeviceLibCrbFfa/Tpm2DeviceLibCrbFfa.c
+new file mode 100644
+index 00000000..d9f0592a
+--- /dev/null
++++ b/Platform/ARM/SgiPkg/Library/Tpm2DeviceLibCrbFfa/Tpm2DeviceLibCrbFfa.c
+@@ -0,0 +1,290 @@
++/** @file
++  TPM2 device library for the TF-A TPM secure partition on RD-V3 (proof of
++  concept).
++
++  The TPM is reached through the TCG Command Response Buffer interface with
++  the Arm FF-A start method (Arm DEN0138, ACPI TPM2 start method 15): the
++  command is copied into the CRB buffer of locality 0, CRB START is set and
++  an FF-A direct request to the TPM SP (TPM_START, command) has it execute
++  the command. The SP processes it before it responds and clears START.
++
++  Copyright (c) 2025-2026, 3mdeb. All rights reserved.
++
++  SPDX-License-Identifier: BSD-2-Clause-Patent
++**/
++
++#include <Uefi.h>
++#include <IndustryStandard/ArmFfaSvc.h>
++#include <IndustryStandard/Tpm20.h>
++#include <IndustryStandard/TpmPtp.h>
++#include <Library/ArmSmcLib.h>
++#include <Library/BaseLib.h>
++#include <Library/BaseMemoryLib.h>
++#include <Library/DebugLib.h>
++#include <Library/IoLib.h>
++#include <Library/Tpm2DeviceLib.h>
++
++#include <RdV3TpmSp.h>
++
++#define CRB_REGS  ((PTP_CRB_REGISTERS *)(UINTN)RDV3_TPM_SP_CRB_BASE)
++
++#define FFA_ID_GET_AARCH32  0x84000069
++
++/**
++  Negotiate the FF-A version and get the FF-A ID of the normal world.
++
++  The normal world must use one FF-A version: MmCommunicationDxe and Linux
++  ask for v1.1 too.
++
++  @param[out]  PartId  FF-A ID of the caller.
++
++  @retval EFI_SUCCESS      FF-A v1.1 is available.
++  @retval EFI_UNSUPPORTED  No compatible FF-A implementation.
++**/
++STATIC
++EFI_STATUS
++FfaInit (
++  OUT UINT16  *PartId
++  )
++{
++  ARM_SMC_ARGS  Args;
++  UINT32        Version;
++
++  ZeroMem (&Args, sizeof (Args));
++  Args.Arg0 = ARM_SVC_ID_FFA_VERSION_AARCH32;
++  Args.Arg1 = (RDV3_TPM_SP_FFA_VERSION_MAJOR << FFA_VERSION_MAJOR_SHIFT) |
++              RDV3_TPM_SP_FFA_VERSION_MINOR;
++  ArmCallSmc (&Args);
++  Version = (UINT32)Args.Arg0;
++  if (((Version & BIT31) != 0) ||
++      (((Version >> FFA_VERSION_MAJOR_SHIFT) & FFA_VERSION_MAJOR_MASK) !=
++       RDV3_TPM_SP_FFA_VERSION_MAJOR) ||
++      ((Version & 0xFFFF) < RDV3_TPM_SP_FFA_VERSION_MINOR))
++  {
++    DEBUG ((DEBUG_WARN, "%a: no FF-A v1.1 (0x%x)\n", __func__, Version));
++    return EFI_UNSUPPORTED;
++  }
++
++  ZeroMem (&Args, sizeof (Args));
++  Args.Arg0 = FFA_ID_GET_AARCH32;
++  ArmCallSmc (&Args);
++  if (Args.Arg0 != ARM_SVC_ID_FFA_SUCCESS_AARCH32) {
++    DEBUG ((DEBUG_WARN, "%a: FFA_ID_GET failed\n", __func__));
++    return EFI_UNSUPPORTED;
++  }
++
++  *PartId = (UINT16)Args.Arg2;
++  return EFI_SUCCESS;
++}
++
++/**
++  TPM_START of DEN0138 at locality 0: an FF-A direct request to the TPM SP.
++
++  @param[in]  Qualifier  RDV3_TPM_SP_START_COMMAND or _LOCALITY.
++
++  @retval EFI_SUCCESS       The SP processed the request.
++  @retval EFI_DEVICE_ERROR  The request failed.
++**/
++STATIC
++EFI_STATUS
++TpmSpStart (
++  IN UINTN  Qualifier
++  )
++{
++  ARM_SMC_ARGS  Args;
++  UINT16        PartId;
++  EFI_STATUS    Status;
++
++  //
++  // PEI modules may not keep writable globals, so negotiate on every call:
++  // the SPMC accepts the same version again.
++  //
++  Status = FfaInit (&PartId);
++  if (EFI_ERROR (Status)) {
++    return EFI_DEVICE_ERROR;
++  }
++
++  ZeroMem (&Args, sizeof (Args));
++  Args.Arg0 = ARM_SVC_ID_FFA_MSG_SEND_DIRECT_REQ_AARCH64;
++  Args.Arg1 = ((UINTN)PartId << 16) | RDV3_TPM_SP_PARTITION_ID;
++  Args.Arg3 = 0;
++  Args.Arg4 = RDV3_TPM_SP_FUNC_START;
++  Args.Arg5 = Qualifier;
++  Args.Arg6 = 0;              // Locality
++  ArmCallSmc (&Args);
++
++  if ((Args.Arg0 != ARM_SVC_ID_FFA_MSG_SEND_DIRECT_RESP_AARCH64) &&
++      (Args.Arg0 != ARM_SVC_ID_FFA_MSG_SEND_DIRECT_RESP_AARCH32))
++  {
++    DEBUG ((
++      DEBUG_ERROR,
++      "%a: FF-A direct request failed: 0x%lx (%d)\n",
++      __func__,
++      Args.Arg0,
++      (INT32)Args.Arg2
++      ));
++    return EFI_DEVICE_ERROR;
++  }
++
++  if ((UINT32)Args.Arg4 != RDV3_TPM_SP_STATUS_OK) {
++    DEBUG ((DEBUG_ERROR, "%a: TPM_START failed: 0x%x\n", __func__, (UINT32)Args.Arg4));
++    return EFI_DEVICE_ERROR;
++  }
++
++  return EFI_SUCCESS;
++}
++
++STATIC
++UINTN
++CrbBuffer (
++  OUT UINT32  *Size
++  )
++{
++  UINT64  Addr;
++
++  Addr = LShiftU64 (MmioRead32 ((UINTN)&CRB_REGS->CrbControlCommandAddressHigh), 32) |
++         MmioRead32 ((UINTN)&CRB_REGS->CrbControlCommandAddressLow);
++  *Size = MmioRead32 ((UINTN)&CRB_REGS->CrbControlCommandSize);
++
++  //
++  // The SP programs these; only trust the buffer of locality 0.
++  //
++  if ((Addr != RDV3_TPM_SP_CRB_BASE + RDV3_TPM_SP_CRB_BUF_OFFSET) ||
++      (*Size == 0) || (*Size > RDV3_TPM_SP_CRB_BUF_SIZE))
++  {
++    return 0;
++  }
++
++  return (UINTN)Addr;
++}
++
++/**
++  This service enables the sending of commands to the TPM2.
++
++  @param[in]      InputParameterBlockSize  Size of the TPM2 input parameter block.
++  @param[in]      InputParameterBlock      Pointer to the TPM2 input parameter block.
++  @param[in,out]  OutputParameterBlockSize Size of the TPM2 output parameter block.
++  @param[in]      OutputParameterBlock     Pointer to the TPM2 output parameter block.
++
++  @retval EFI_SUCCESS            The command byte stream was successfully sent to the device and a response was successfully received.
++  @retval EFI_DEVICE_ERROR       The command was not successfully sent to the device or a response was not successfully received from the device.
++  @retval EFI_BUFFER_TOO_SMALL   The output parameter block is too small.
++**/
++EFI_STATUS
++EFIAPI
++Tpm2SubmitCommand (
++  IN UINT32      InputParameterBlockSize,
++  IN UINT8       *InputParameterBlock,
++  IN OUT UINT32  *OutputParameterBlockSize,
++  IN UINT8       *OutputParameterBlock
++  )
++{
++  UINTN       Buffer;
++  UINT32      BufferSize;
++  UINT32      Index;
++  UINT32      RspSize;
++  EFI_STATUS  Status;
++
++  Buffer = CrbBuffer (&BufferSize);
++  if (Buffer == 0) {
++    return EFI_DEVICE_ERROR;
++  }
++
++  if (InputParameterBlockSize > BufferSize) {
++    return EFI_BUFFER_TOO_SMALL;
++  }
++
++  //
++  // The CRB is mapped as device memory: byte accesses avoid alignment faults
++  //
++  MmioWrite32 ((UINTN)&CRB_REGS->CrbControlCancel, 0);
++  for (Index = 0; Index < InputParameterBlockSize; Index++) {
++    MmioWrite8 (Buffer + Index, InputParameterBlock[Index]);
++  }
++
++  MmioWrite32 ((UINTN)&CRB_REGS->CrbControlStart, PTP_CRB_CONTROL_START);
++
++  Status = TpmSpStart (RDV3_TPM_SP_START_COMMAND);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  if ((MmioRead32 ((UINTN)&CRB_REGS->CrbControlStart) & PTP_CRB_CONTROL_START) != 0) {
++    DEBUG ((DEBUG_ERROR, "%a: command not completed\n", __func__));
++    return EFI_DEVICE_ERROR;
++  }
++
++  if ((MmioRead32 ((UINTN)&CRB_REGS->CrbControlStatus) &
++       PTP_CRB_CONTROL_AREA_STATUS_TPM_STATUS) != 0)
++  {
++    return EFI_DEVICE_ERROR;
++  }
++
++  //
++  // Response header: tag (2), responseSize (4, big endian), responseCode (4)
++  //
++  RspSize = 0;
++  for (Index = 2; Index < 6; Index++) {
++    RspSize = (RspSize << 8) | MmioRead8 (Buffer + Index);
++  }
++
++  if ((RspSize < sizeof (TPM2_RESPONSE_HEADER)) || (RspSize > BufferSize)) {
++    return EFI_DEVICE_ERROR;
++  }
++
++  if (RspSize > *OutputParameterBlockSize) {
++    *OutputParameterBlockSize = RspSize;
++    return EFI_BUFFER_TOO_SMALL;
++  }
++
++  for (Index = 0; Index < RspSize; Index++) {
++    OutputParameterBlock[Index] = MmioRead8 (Buffer + Index);
++  }
++
++  *OutputParameterBlockSize = RspSize;
++
++  return EFI_SUCCESS;
++}
++
++/**
++  This service requests use TPM2.
++
++  @retval EFI_SUCCESS      Get the control of TPM2 chip.
++  @retval EFI_NOT_FOUND    TPM2 not found.
++  @retval EFI_DEVICE_ERROR Unexpected device behavior.
++**/
++EFI_STATUS
++EFIAPI
++Tpm2RequestUseTpm (
++  VOID
++  )
++{
++  UINT16  PartId;
++  UINT32  BufferSize;
++
++  //
++  // Without the SP (or the SPMC) the FF-A calls fail, and the CRB
++  // registers stay unprogrammed.
++  //
++  if (EFI_ERROR (FfaInit (&PartId)) || (CrbBuffer (&BufferSize) == 0)) {
++    return EFI_NOT_FOUND;
++  }
++
++  return EFI_SUCCESS;
++}
++
++/**
++  This service register TPM2 device.
++
++  @param Tpm2Device  TPM2 device
++
++  @retval EFI_UNSUPPORTED  This function does not support register.
++**/
++EFI_STATUS
++EFIAPI
++Tpm2RegisterTpm2DeviceLib (
++  IN TPM2_DEVICE_INTERFACE  *Tpm2Device
++  )
++{
++  return EFI_UNSUPPORTED;
++}
+diff --git a/Platform/ARM/SgiPkg/Library/Tpm2DeviceLibCrbFfa/Tpm2DeviceLibCrbFfa.inf b/Platform/ARM/SgiPkg/Library/Tpm2DeviceLibCrbFfa/Tpm2DeviceLibCrbFfa.inf
+new file mode 100644
+index 00000000..14788511
+--- /dev/null
++++ b/Platform/ARM/SgiPkg/Library/Tpm2DeviceLibCrbFfa/Tpm2DeviceLibCrbFfa.inf
+@@ -0,0 +1,33 @@
++## @file
++#  TPM2 device library for the TF-A TPM secure partition on RD-V3 (CRB
++#  interface with the Arm FF-A start method, DEN0138).
++#
++#  Copyright (c) 2025-2026, 3mdeb. All rights reserved.
++#
++#  SPDX-License-Identifier: BSD-2-Clause-Patent
++#
++##
++
++[Defines]
++  INF_VERSION                    = 0x0001001B
++  BASE_NAME                      = Tpm2DeviceLibCrbFfa
++  FILE_GUID                      = 6d1c2f0a-3b7e-4f8c-9a55-2c0b7e1d94a3
++  MODULE_TYPE                    = BASE
++  VERSION_STRING                 = 1.0
++  LIBRARY_CLASS                  = Tpm2DeviceLib
++
++[Sources]
++  Tpm2DeviceLibCrbFfa.c
++
++[Packages]
++  ArmPkg/ArmPkg.dec
++  MdePkg/MdePkg.dec
++  Platform/ARM/SgiPkg/SgiPlatform.dec
++  SecurityPkg/SecurityPkg.dec
++
++[LibraryClasses]
++  ArmSmcLib
++  BaseLib
++  BaseMemoryLib
++  DebugLib
++  IoLib
+-- 
+2.55.0
+

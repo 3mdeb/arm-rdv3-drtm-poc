@@ -1,0 +1,290 @@
+From a557b2a3afe240732f8583e6f310e4878f1c53b8 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 16 Dec 2026 10:51:40 +0100
+Subject: [PATCH 3/6] feat(tpm): gate the localities on the FF-A source and add
+ locality 4
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The CRB provider took the locality from the caller of TPM_FUNC_START, so
+any normal world endpoint could run commands at locality 4, which the TCG
+model reserves to the D-CRTM: it could extend the DRTM PCRs and forge a
+dynamic launch.
+
+tpm_provider_set_locality_policy() sets which FF-A endpoints may use
+which localities: locality 4 only for the D-CRTM endpoint, e.g. an SPMD
+logical partition of the EL3 firmware, whose ID a normal world caller
+cannot use (the SPMD rejects it), and localities 0 up to a maximum for
+the others. The default keeps localities 0-3 for everyone and locality 4
+for no one. A refused request returns TPM_ERROR_DENIED.
+
+A locality request at locality 4 runs the hash sequence of a dynamic
+launch: TPM_LOC_CTRL_4 HASH_START, HASH_DATA and HASH_END, in this order
+when set together. The HASH_DATA bytes are in the locality 4 data buffer
+and their size in TPM_CRB_CTRL_EXT, since this CRB has no FIFO.
+
+The data buffer now fills the page of its locality (3968 bytes, the TCG
+maximum), and the request size is checked against it: the provider took
+up to 4096 bytes from a buffer at offset 0x80 of the page, past the end
+of the CRB of locality 3 or 4.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ .../service/tpm/provider/tpm_crb_provider.c   | 134 ++++++++++++++++--
+ .../service/tpm/provider/tpm_crb_provider.h   |  19 +++
+ 2 files changed, 145 insertions(+), 8 deletions(-)
+
+diff --git a/components/service/tpm/provider/tpm_crb_provider.c b/components/service/tpm/provider/tpm_crb_provider.c
+index a0c8c4bf..f3e4f74b 100644
+--- a/components/service/tpm/provider/tpm_crb_provider.c
++++ b/components/service/tpm/provider/tpm_crb_provider.c
+@@ -3,6 +3,7 @@
+  * Copyright (c) 2024, Arm Limited and Contributors. All rights reserved.
+  */
+ 
++#include <stdbool.h>
+ #include <stdint.h>
+ #include <string.h>
+ #include "rpc/tpm_crb_ffa/common/tpm_crb_ffa.h"
+@@ -10,7 +11,11 @@
+ #include "trace.h"
+ #include "util.h"
+ 
+-#define CRB_DATA_BUF_SIZE (size_t)0x800
++/*
++ * The data buffer fills the rest of the 4 KiB page of the locality, as the
++ * TCG PC Client Platform TPM Profile allows (up to 3968 bytes).
++ */
++#define CRB_DATA_BUF_SIZE (size_t)0xf80
+ 
+ /* CRB register definitions based on TCG PC Client Platform TPM Profile Specification for TPM 2.0 */
+ 
+@@ -117,6 +122,32 @@ struct loc_and_crb_ctrl {
+ 	uint8_t data_buffer[CRB_DATA_BUF_SIZE];
+ } __packed __aligned(__alignof(uint32_t));
+ 
++/* One locality per 4 KiB page */
++_Static_assert(sizeof(struct loc_and_crb_ctrl) == 0x1000, "CRB locality is not one page");
++
++/* Hash data of a locality 4 HASH_DATA request, copied out of the CRB */
++static uint8_t drtm_hash_data[CRB_DATA_BUF_SIZE];
++
++/*
++ * Whether the FF-A endpoint source_id may use the locality. The D-CRTM
++ * endpoint, if configured, may use all of them; locality 4 is reserved to it.
++ * Other endpoints get localities 0 up to max_locality.
++ */
++static bool locality_allowed(const struct tpm_crb_provider *this_instance, uint16_t source_id,
++			     uint8_t locality)
++{
++	if (locality > 4)
++		return false;
++
++	if (this_instance->drtm_endpoint_valid && source_id == this_instance->drtm_endpoint_id)
++		return true;
++
++	if (locality == 4)
++		return false;
++
++	return locality <= this_instance->max_locality;
++}
++
+ void set_loc_state_all(struct loc_and_crb_ctrl *loc_ptr[5], uint32_t loc_state)
+ {
+ 	/* The TPM_LOC_STATE_x register is aliased across all localities, set in one step */
+@@ -152,7 +183,12 @@ static rpc_status_t command_handler(void *context, struct rpc_request *req)
+ 	size_t resp_max_size = 0;
+ 	size_t resp_len = 0;
+ 	size_t req_len = 0;
+-	size_t crb_size = 4096; /* TODO: this config should come from the build system */
++
++	if (!locality_allowed(this_instance, req->source_id, locality)) {
++		EMSG("Endpoint 0x%x may not use locality %d", req->source_id, locality);
++		req->service_status = TPM_ERROR_DENIED;
++		return RPC_ERROR_INTERNAL;
++	}
+ 
+ 	DMSG("Processing TPM service command at locality %d", locality);
+ 
+@@ -165,16 +201,18 @@ static rpc_status_t command_handler(void *context, struct rpc_request *req)
+ 	}
+ 
+ 	req_len = tpm_get_request_length(req_loc->data_buffer);
+-	if (req_len == 0 || crb_size < req_len) {
++	if (req_len == 0 || CRB_DATA_BUF_SIZE < req_len) {
++		req_loc->ctrl_start &= ~CRB_CTRL_START_COMMAND;
+ 		req->service_status = TPM_ERROR_INV_CRB_CTRL_DATA;
+ 		return RPC_ERROR_INTERNAL;
+ 	}
+ 
+ 	req_data = req_loc->data_buffer;
+ 	resp_data = req_loc->data_buffer;
+-	resp_max_size = crb_size;
++	resp_max_size = CRB_DATA_BUF_SIZE;
+ 
+-	ms_tpm_backend_execute_command(req_data, req_len, &resp_data, &resp_len, resp_max_size);
++	ms_tpm_backend_execute_command(locality, req_data, req_len, &resp_data, &resp_len,
++				       resp_max_size);
+ 
+ 	/* All operations done, clear the pending request */
+ 	req_loc->ctrl_start &= ~CRB_CTRL_START_COMMAND;
+@@ -183,18 +221,79 @@ static rpc_status_t command_handler(void *context, struct rpc_request *req)
+ 	return RPC_SUCCESS;
+ }
+ 
++/*
++ * Locality 4: the hash sequence of a dynamic launch. TPM_LOC_CTRL_4 has
++ * HASH_START, HASH_DATA and HASH_END; set together, they run in this order.
++ * The data of HASH_DATA is in the data buffer of the locality 4 CRB, its size
++ * in TPM_CRB_CTRL_EXT (this CRB has no FIFO to write it to).
++ */
++static rpc_status_t drtm_hash_handler(struct tpm_crb_provider *this_instance,
++				      struct rpc_request *req)
++{
++	struct loc_and_crb_ctrl *req_loc = this_instance->loc_ptr[4];
++	uint32_t loc_ctrl = req_loc->loc_ctrl;
++	const uint32_t hash_ops = LOC_CTRL_4_HASH_START | LOC_CTRL_4_HASH_DATA |
++				  LOC_CTRL_4_HASH_END;
++	size_t data_len = 0;
++	bool ok = false;
++
++	if (!(loc_ctrl & hash_ops)) {
++		req->service_status = TPM_STATUS_OK;
++		return RPC_SUCCESS;
++	}
++
++	if (loc_ctrl & LOC_CTRL_4_HASH_DATA) {
++		volatile const uint8_t *src = req_loc->data_buffer;
++
++		data_len = (size_t)req_loc->ctrl_ext;
++		if (data_len > sizeof(drtm_hash_data)) {
++			req_loc->loc_ctrl &= ~hash_ops;
++			req->service_status = TPM_ERROR_INV_CRB_CTRL_DATA;
++			return RPC_ERROR_INTERNAL;
++		}
++
++		/* Device memory: copy byte by byte */
++		for (size_t i = 0; i < data_len; i++)
++			drtm_hash_data[i] = src[i];
++	}
++
++	DMSG("Locality 4 hash sequence:%s%s%s (%u bytes)",
++	     (loc_ctrl & LOC_CTRL_4_HASH_START) ? " start" : "",
++	     (loc_ctrl & LOC_CTRL_4_HASH_DATA) ? " data" : "",
++	     (loc_ctrl & LOC_CTRL_4_HASH_END) ? " end" : "", (unsigned int)data_len);
++
++	ok = ms_tpm_backend_drtm_hash(loc_ctrl & LOC_CTRL_4_HASH_START, drtm_hash_data, data_len,
++				      loc_ctrl & LOC_CTRL_4_HASH_END);
++
++	memset(drtm_hash_data, 0, data_len);
++	req_loc->ctrl_ext = 0;
++	req_loc->loc_ctrl &= ~hash_ops;
++
++	if (!ok) {
++		EMSG("Locality 4 hash sequence refused");
++		req->service_status = TPM_ERROR_DENIED;
++		return RPC_ERROR_INTERNAL;
++	}
++
++	req->service_status = TPM_STATUS_OK;
++	return RPC_SUCCESS;
++}
++
+ static rpc_status_t locality_req_handler(void *context, struct rpc_request *req)
+ {
+ 	struct tpm_crb_provider *this_instance = (struct tpm_crb_provider *)context;
+ 	struct loc_and_crb_ctrl *req_loc = NULL;
+ 	uint8_t locality = req->client_id;
+ 
+-	if (locality == 4) {
+-		EMSG("Locality 4 handling is currently not supported");
+-		req->service_status = TPM_ERROR_NOTSUP;
++	if (!locality_allowed(this_instance, req->source_id, locality)) {
++		EMSG("Endpoint 0x%x may not use locality %d", req->source_id, locality);
++		req->service_status = TPM_ERROR_DENIED;
+ 		return RPC_ERROR_INTERNAL;
+ 	}
+ 
++	if (locality == 4)
++		return drtm_hash_handler(this_instance, req);
++
+ 	DMSG("Processing TPM service locality request at locality %d", locality);
+ 
+ 	/* The locality which made the request */
+@@ -272,6 +371,14 @@ struct rpc_service_interface *tpm_provider_init(struct tpm_crb_provider *context
+ 	if (!context || !ns_crb || ns_crb_size == 0 || !s_crb || s_crb_size == 0)
+ 		return NULL;
+ 
++	/*
++	 * Default locality policy: localities 0-3 for every endpoint, locality 4
++	 * for none, see tpm_provider_set_locality_policy().
++	 */
++	context->max_locality = 3;
++	context->drtm_endpoint_valid = false;
++	context->drtm_endpoint_id = 0;
++
+ 	/* All of the locality and CRB control registers should be cleared an power on */
+ 	memset(ns_crb, 0, ns_crb_size);
+ 	memset(s_crb, 0, s_crb_size);
+@@ -310,3 +417,14 @@ struct rpc_service_interface *tpm_provider_init(struct tpm_crb_provider *context
+ 
+ 	return service_provider_get_rpc_interface(&context->base_provider);
+ }
++
++void tpm_provider_set_locality_policy(struct tpm_crb_provider *context, uint8_t max_locality,
++				      bool drtm_endpoint_valid, uint16_t drtm_endpoint_id)
++{
++	if (!context)
++		return;
++
++	context->max_locality = max_locality > 3 ? 3 : max_locality;
++	context->drtm_endpoint_valid = drtm_endpoint_valid;
++	context->drtm_endpoint_id = drtm_endpoint_id;
++}
+diff --git a/components/service/tpm/provider/tpm_crb_provider.h b/components/service/tpm/provider/tpm_crb_provider.h
+index 74faf34e..e7cf4980 100644
+--- a/components/service/tpm/provider/tpm_crb_provider.h
++++ b/components/service/tpm/provider/tpm_crb_provider.h
+@@ -10,6 +10,8 @@
+ #include "service/common/provider/service_provider.h"
+ #include "service/tpm/backend/ms_tpm/ms_tpm_backend.h"
+ #include "compiler.h"
++#include <stdbool.h>
++#include <stdint.h>
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -20,12 +22,29 @@ struct loc_and_crb_ctrl;
+ struct tpm_crb_provider {
+ 	struct service_provider base_provider;
+ 	struct loc_and_crb_ctrl *loc_ptr[5];
++	/* Highest locality (0-3) an endpoint other than the D-CRTM may use */
++	uint8_t max_locality;
++	/* The FF-A endpoint of the D-CRTM, the only one allowed locality 4 */
++	bool drtm_endpoint_valid;
++	uint16_t drtm_endpoint_id;
+ };
+ 
+ struct rpc_service_interface *tpm_provider_init(struct tpm_crb_provider *context,
+ 						uint8_t *ns_crb, size_t ns_crb_size,
+ 						uint8_t* s_crb, size_t s_crb_size);
+ 
++/**
++ * \brief Set which FF-A endpoints may use which TPM localities.
++ *
++ * Locality 4 is the D-CRTM's (TCG PC Client Platform TPM Profile): only the
++ * endpoint drtm_endpoint_id may use it, if drtm_endpoint_valid, e.g. an SPMD
++ * logical partition of EL3 firmware, whose ID a normal world caller cannot
++ * use. Other endpoints may use localities 0 up to max_locality. Without a
++ * call, every endpoint may use localities 0-3, none locality 4.
++ */
++void tpm_provider_set_locality_policy(struct tpm_crb_provider *context, uint8_t max_locality,
++				      bool drtm_endpoint_valid, uint16_t drtm_endpoint_id);
++
+ #ifdef __cplusplus
+ } /* extern "C" */
+ #endif
+-- 
+2.55.0
+

@@ -1,7 +1,10 @@
-# RD-V3 FVP: DRTM PoC with an EL3 firmware TPM
+# RD-V3 FVP: DRTM PoC with a TPM secure partition
 
-The TPM is a firmware TPM running in TF-A BL31 (EL3); TF-A also provides the
-DRTM service, and the Debian kernel is rebuilt with the DRTM launch support.
+The TPM is the Trusted Services firmware TPM, a secure partition at S-EL0
+under the Hafnium SPMC (S-EL2). The OS and TF-A reach it through the CRB
+interface over FF-A (Arm DEN0138). TF-A provides the DRTM service and makes
+the D-CRTM measurements at locality 4, which only BL31 may use. The Debian
+kernel is rebuilt with the DRTM launch support and the CRB over FF-A driver.
 TF-A, TF-RMM and tf-a-tests are upstream versions with the FIRME (DEN0149)
 services. The fTPM has an EK certificate, so a TPM quote of the DRTM PCRs can
 be bound to the RSE platform attestation token from `FIRME_ATTEST_PAT_GET`;
@@ -21,11 +24,11 @@ see [FIRME attestation with DRTM evidence](#firme-attestation-with-drtm-evidence
   - `kernel/drtm-patches/`: GPL-2.0-only (Linux kernel)
 - The kernel configuration and Debian certificates under `kernel/` come
   from Debian and keep their original terms.
-- The firmware TPM is built from `ms-tpm-20-ref` with its wolfSSL
-  (wolfCrypt) submodule. The pinned wolfSSL commit is GPL-2.0-or-later or
-  commercial, and wolfSSL 5.8.2 and later is GPLv3 or commercial. A firmware
-  image that includes it carries those terms. This proof of concept is for
-  evaluation.
+- `patches/trusted-services/`: BSD-3-Clause (Trusted Services). The TPM SP
+  is built from Trusted Services with `ms-tpm-20-ref` (BSD-2-Clause) and
+  Mbed TLS (Apache-2.0), which Trusted Services fetches itself. No GPL code
+  is linked into the firmware: the earlier EL3 fTPM used ms-tpm-20-ref's
+  wolfSSL backend, which is GPL or commercial.
 
 ## Quick start
 
@@ -42,8 +45,8 @@ sudo apt-get install xterm repo
 The `pinned-rdv3-drtm.xml` manifest in `infra-refdesign-manifests` is Arm's
 `pinned-rdv3.xml` (RD-INFRA-2025.07.03) with upstream TF-A (`integration`),
 TF-RMM (`main`) and tf-a-tests (`master`) from git.trustedfirmware.org in
-place of the RD-INFRA forks, plus this repository (`drtm-poc`),
-`ms-tpm-20-ref` (with its wolfSSL submodule), and for the attestation tests
+place of the RD-INFRA forks, plus this repository (`drtm-poc`), upstream
+Trusted Services (`trusted-services`), and for the attestation tests
 OSFV (`open-source-firmware-validation`) and `veraison-schemes`. TF-M (RSE)
 stays at RD-INFRA-2025.07.03.
 
@@ -53,7 +56,7 @@ repo init -u https://github.com/3mdeb/infra-refdesign-manifests -m pinned-rdv3-d
 repo sync -c -j $(nproc) --fetch-submodules --force-sync --no-clone-bundle
 ```
 
-### 2. Patch tf-a, edk2-platforms, tf-a-tests, build-scripts, container-scripts and tf-m
+### 2. Patch tf-a, edk2-platforms, tf-a-tests, build-scripts, container-scripts, tf-m and trusted-services
 
 ```sh
 drtm-poc/scripts/apply-patches.sh
@@ -76,15 +79,23 @@ after every `repo sync`. See [Sources](#sources) for details.
 In the RD-INFRA build container, as for the stock RD-V3 software stack:
 
 ```sh
-PLAT_ENABLE_EL3_FTPM=1 PLAT_ENABLE_DRTM=1 ./build-scripts/build-test-uefi.sh -p rdv3 all
+PLAT_ENABLE_TPM_SP=1 PLAT_ENABLE_DRTM=1 ./build-scripts/build-test-uefi.sh -p rdv3 all
 ```
 
-`PLAT_ENABLE_EL3_FTPM=1` adds the EL3 fTPM to TF-A and the TCG2 stack to EDK2.
-`PLAT_ENABLE_DRTM=1` adds the DRTM service to TF-A. The fTPM can also be built
-on its own, without DRTM. With the fTPM, BL31 also provisions an EK
+`PLAT_ENABLE_TPM_SP=1` builds the Trusted Services fTPM SP, packages it into
+the FIP next to StMM, and builds TF-A with `NRD_TPM_SP=1` and EDK2 with the
+TCG2 stack. `PLAT_ENABLE_DRTM=1` adds the DRTM service to TF-A. The TPM SP
+can also be built on its own, without DRTM. The TPM SP also provisions an EK
 certificate signed by the test CA in `keys/` (`PLAT_FTPM_EK_CA_DIR=` empty
 disables it, or points to another CA directory with `ek-ca.key` and
 `ek-ca.crt`).
+
+The Trusted Services build fetches Mbed TLS, ms-tpm-20-ref and its other
+dependencies with git at configure time (network access), and needs
+`pyelftools` (the container-scripts patch installs it). After a change of
+`patches/trusted-services/`, remove `trusted-services/build/ftpm` (the build
+directory, also the fetched sources), so that ms-tpm-20-ref is fetched and
+patched again.
 
 ### 5. Build the Debian image with the DRTM kernel
 
@@ -135,8 +146,8 @@ kill `pgrep FVP_RD_V3`
 
 Expected results:
 
-* secure UART: `DRTM service handler: dynamic launch`, then
-  `DRTM: fTPM PCR17-22 reset (D-CRTM, locality 4)`;
+* secure UART: `DRTM service handler: dynamic launch`,  then
+  `DRTM: TPM PCR17-22 reset and DCE measured (locality 4)` (debug TF-A);
 * kernel log: `DRTM: launch completed`;
 * `/sys/class/tpm/tpm0/pcr-sha384/17` and `18` hold the DRTM measurements, and
   the SHA-256 bank of PCR 17/18 stays at zero.
@@ -211,51 +222,103 @@ variables.
    the suite start it, and follow the console with `tail -f` on the UART log
    that `start` prints instead of connecting with telnet.
 
-## EL3 fTPM (TF-A BL31, CRB with Arm SMC start method)
+## TPM secure partition (Trusted Services fTPM SP, CRB over FF-A)
 
-The MS TPM 2.0 reference implementation (ms-tpm-20-ref, wolfCrypt backend)
-runs inside BL31. The OS uses the standard TCG CRB interface with ACPI TPM2
-start method 11: it writes the command into the CRB buffer, sets START and
-issues SiP SMC `0x82000200`; BL31 runs the command and clears START.
-This is PoC code: the TPM NV state is volatile (re-manufactured on every cold
-boot, so the SRK changes each boot), and entropy falls back to a timer-seeded
-PRNG when FEAT_RNG is not implemented. The EK stays the same across boots: on
-RD-V3 the endorsement seed comes from the RSE hardware unique key, see
-[Endorsement seed](#endorsement-seed-tf-a-0036-tf-m-0001).
+The TPM is the Trusted Services fTPM secure partition: the MS TPM 2.0
+reference implementation (ms-tpm-20-ref `e9fc7b89`, the revision Trusted
+Services pins, with Mbed TLS 3.6 as its crypto library) in an S-EL0
+partition (FF-A ID `0x8002`, UUID `17b862a4-1806-4faf-86b3-089a58353861`)
+under the Hafnium SPMC at S-EL2. It has its own memory, which Hafnium
+isolates from the Normal world, from StMM and from BL31's data; BL31 keeps
+only the DRTM service.
 
-### Memory layout (`NRD_EL3_FTPM=1`)
+The interface is the TCG CRB with the Arm FF-A start method (TCG ACPI start
+method 15, Arm DEN0138): the caller writes the command into the CRB of its
+locality, sets START and sends `TPM_FUNC_START` (`0x0f000201`) to the SP as
+an FF-A direct request; the SP runs the command and clears START. The SP
+gates the localities on the FF-A source of the request:
 
-| Region             | Base         | Size  | PAS    |
-|--------------------|--------------|-------|--------|
-| BL31 (moved, incl. fTPM) | `0xF7000000` | 4 MB  | Root   |
-| CRB control area   | `0xF7400040` | 0x30  | NS     |
-| CRB cmd/rsp buffer | `0xF7401000` | 4 KB  | NS     |
+* Normal world endpoints (EDK2, Linux): locality 0
+  (`CFG_FTPM_MAX_LOCALITY`, up to 3 possible), in the CRB pages at
+  `0xF7400000` (Non-secure, one page per locality 0-3);
+* locality 4: only the SPMD logical partition of BL31 (FF-A ID `0xFFC0`),
+  in a CRB page at `0xF7404000` that is Secure, so the Normal world can
+  neither see nor write it. The D-CRTM hash sequence (`_TPM_Hash_Start`,
+  `_TPM_Hash_Data`, `_TPM_Hash_End`) is a locality 4 request too (the
+  `HASH_START`, `HASH_DATA` and `HASH_END` bits of `TPM_LOC_CTRL`). A Normal
+  world caller cannot send FF-A messages with the ID of a logical partition.
 
-Both regions are in `NRD_CSS_CARVEOUT_RESERVED`, outside the DRAM that
-UEFI reports to the OS (ends at `0xF3000000`). BL31 no longer fits in SRAM
-(148 KB), so it is linked to and loaded at the DRAM region above.
+This is PoC code: the TPM NV state is volatile (`CFG_FTPM_VOLATILE_NV`, no
+secure storage SP), so the TPM is manufactured on every cold boot and the
+SRK changes each boot. The EK stays the same across boots: on RD-V3 the
+endorsement seed comes from the RSE hardware unique key, see
+[Endorsement seed](#endorsement-seed-tf-a-0033-tf-m-0001-trusted-services-0004).
 
-### ms-tpm-20-ref v1.83 configuration
+### Boot
 
-ms-tpm-20-ref v1.83 expects the integrator to provide `TpmConfiguration`.
-`drivers/tpm/ftpm/lib/config/TpmConfiguration/` comes first on the include
-path and wraps the upstream headers (`#include_next`):
+1. BL2 loads Hafnium (BL32), its manifest (TOS_FW_CONFIG) and the SP
+   packages (StMM, TPM SP) from the FIP, and measures BL32, the manifest and
+   the TPM SP into the RSE (`SECURE_RT_EL1_SPMD`, `TOS_FW_CONFIG` and
+   `FTPM_SP`, slots 17-19, TF-A 0034).
+2. BL31 fills the handoff page (`0xF7405000`, Secure, shared by BL31 and
+   the SP only): the endorsement seed from the RSE HUK, a 64-byte entropy seed (RNDR,
+   else the RSE random number service), and whether the SP may use RNDR. The
+   handoff is how the SP gets entropy without a TRNG driver; the SP mixes in
+   RNDR when FEAT_RNG is there.
+3. Hafnium starts the SP. The SP takes the handoff, manufactures the TPM
+   with the PCR banks SHA-256 and SHA-384 only (`CFG_FTPM_PCR_BANKS`, the
+   banks EDK2 measures into), provisions the EK certificate and the
+   firmware AK (`TPM2_Startup` .. `TPM2_Shutdown`, then `_TPM_Init`), writes
+   the SHA-256 of the EK and AK public areas into the handoff page, and
+   waits for requests. `TPM2_Startup` is left to EDK2
+   (`CFG_FTPM_DEFER_STARTUP`), which measures its boot into the TPM.
+4. The SPMD logical partition of BL31 checks the handoff page (the SP sets
+   its `SP_DONE` flag) and the CRB layout of locality 4, and measures the EK
+   and AK digests into RSE slots 15 and 16 (`FTPM_EK`, `FTPM_AK`), locked
+   (TF-A 0032).
 
-* `TpmBuildSwitches.h`: no simulator (`SIMULATION`, debug RNG, crypto
-  library reporting), no hosted-libc start-up checks, no force-failure test
-  hook (it prints to `stderr`), no `FAIL_TRACE`;
-* `TpmProfile_Common.h`: the algorithm set of the earlier profile the PoC was
-  validated with: no Camellia, ECMQV, SM2, P-192/P-224/P-521/BN-P638 or RSA
-  3072/4096.
+Secure UART: `TPM SP: handoff with entropy from ...`, the SP log
+(`Handoff from EL3: EPS given, ...`,
+`Endorsement Primary Seed from the platform`, `EK certificate (ECC P-384) in
+NV index 0x1c00016, <n> bytes`, `AK (ECDSA P-384, restricted) at persistent
+handle 0x81010100`, `Locality 4 for endpoint 0xffc0, localities 0-0 for the
+others`; `TRACE_LEVEL_INFO`, through `FFA_CONSOLE_LOG` and Hafnium), then `TPM SP: FTPM_EK measured into RSE slot 15`,
+`TPM SP: FTPM_AK measured into RSE slot 16` and
+`TPM SP: ready, locality 4 for SPMD LP 0xffc0`.
 
-Upstream also disables `TPM2_CertifyX509` by default (`CC_CertifyX509`).
+### Memory layout (`NRD_TPM_SP=1`)
+
+| Region                         | Base         | Size     | PAS    |
+|--------------------------------|--------------|----------|--------|
+| TPM SP (image, heap, stacks)   | `0xF6C00000` | 4 MB     | Secure |
+| BL31 (moved out of SRAM)       | `0xF7000000` | 4 MB     | Root   |
+| CRB, localities 0-3            | `0xF7400000` | 16 KB    | NS     |
+| CRB, locality 4                | `0xF7404000` | 4 KB     | Secure |
+| Handoff page (BL31 to the SP)  | `0xF7405000` | 4 KB     | Secure |
+
+All are in `NRD_CSS_CARVEOUT_RESERVED`, outside the DRAM that UEFI reports
+to the OS (ends at `0xF3000000`). BL31 no longer fits in SRAM with the
+SPMD logical partition (`NRD_BL31_IN_DRAM`, default with `NRD_TPM_SP=1`).
+The SPMC manifest gives the SP its memory and device regions, and takes the
+TPM regions out of its `ns-memory` ranges.
+
+### Trusted Services patches
+
+| Patch | Content |
+| ----- | ------- |
+| 0001  | `tpm_crb_ffa`: report the error of a failed start request in x4, as DEN0138 defines |
+| 0002  | TPM provider: run commands at the locality of the request, and the D-CRTM hash sequence (`_TPM_Hash_Start/Data/End`) at locality 4 |
+| 0003  | TPM provider: gate the localities on the FF-A source; locality 4 only for one endpoint (`CFG_FTPM_DRTM_ENDPOINT_ID`) |
+| 0004  | ms-tpm-20-ref: a platform Endorsement Primary Seed (`_plat__GetEPS()`, patch applied to the fetched ms-tpm-20-ref) |
+| 0005  | the `rdv3-sp` deployment: handoff from BL31 (EPS, entropy, EK/AK digests), volatile NV, deferred `TPM2_Startup`, EK certificate and firmware AK provisioning, signed by the test CA (`CFG_FTPM_EK_CA_KEY/CERT`) |
+| 0006  | PCR banks chosen at manufacture (`CFG_FTPM_PCR_BANKS`): this ms-tpm-20-ref allocates SHA-1 too, and EDK2 would reallocate the banks and reset forever |
 
 ### Sources
 
 ```sh
-ms-tpm-20-ref  ee21db0a941decd3cac67925ea3310873af60ab3 (main, TPM 2.0 v1.83)
-  external/wolfssl  9c87f979a7f1d3a6d786b260653d566c1d31a1c4 (submodule)
-tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (36 patches)
+trusted-services  upstream c9865ee36a2f0e4a48f01cee731a36b2bf8c2216 + patches/trusted-services/ (6 patches)
+  fetches         ms-tpm-20-ref e9fc7b89d865536c46deb63f9c7d0121a3ded49c, Mbed TLS 3.6.5
+tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (34 patches)
 rmm               upstream 2daea41fca407d18a9e56e8e64482c1912972504 (no patches)
 tf-a-tests        upstream 272b8ce49111b6e7ac730faff726d2d057db4617 + patches/tf-a-tests/ (3 patches)
 edk2-platforms    RD-INFRA-2025.07.03 + patches/edk2-platforms/    (4 patches)
@@ -270,41 +333,47 @@ reference code (the attestation service with RD-V3's RSE backend) is in that
 version. rmm is upstream TF-RMM `main`, which needs no RMM-EL3 compatibility
 mode (`RMM_V1_COMPAT`). tf-a-tests is upstream `master` with the three
 RD-INFRA-2024.12.20 commits for RD-V3 (build fixes and the RD-V3 test
-exclusions). The tf-a series has four parts:
+exclusions). trusted-services is upstream `integration` (2026-12-14). The
+tf-a series has these parts:
 
-| Patches   | Origin                          | Content                                                                                                                                                                                                                                                                                                           |
-| --------- | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0001–0009 | RD-INFRA fork, cherry-picked    | RD-V3 commits upstream lacks: SMMUv3, BL31 size and stack, graceful reset, CPER buffer range, RSE comms embed protocol with RME, PCIe layout from SDS, GPC on the PCIe SMMUs                                                                                                                                      |
-| 0010–0012 | this PoC, for the upstream base | BL31 translation tables on every RD-V3 variant, revert of the switch to SFCP for the AP to RSE calls, blocking MHU wait between the transfers of a reply                                                                                                                                                          |
-| 0013–0027 | this PoC, DRTM                  | SMMU save and restore, DRTM fixes, PCR hooks, EL3 fTPM, SiP SMC, RD-V3 DRTM support, NS DRAM in the DRTM address map, DEN0113 event data, DCE, debug/lifecycle and unused-bank measurements                                                                                                                       |
-| 0028–0032 | this PoC, FIRME attestation     | FIRME attestation service enabled on RD-V3 with `ENABLE_RMM=1`, EK certificate provisioning in the EL3 fTPM, RD-V3 carveout for the `RMM_RESERVE_MEMORY` SMC, `CPTR_EL3.TTA` in `SMCCC_ARCH_FEATURE_AVAILABILITY`, the RMM platform token fetched whole from the RSE and returned in hunks (upstream TF-RMM boot) |
-| 0033      | this PoC, DRTM evidence         | `DRTM_PRINT_EVENT_LOG`: the DRTM Event Log of each launch printed on the secure UART for the verifier                                                                                                                                                                                                             |
-| 0034      | this PoC, FIRME attestation     | rdv3: an OP_CONFLICT retry of `PAT_GET` (RSE request pending) redoes the RSE call with the challenge of the request instead of an empty one                                                                                                                                                                       |
-| 0035      | this PoC, EK and AK binding     | fTPM: `ftpm_ek_public_sha256()`, and a restricted ECDSA P-384 AK, persistent at `0x81010100`, with `ftpm_ak_public_sha256()`; rdv3: BL31 extends RSE slots 15 (`FTPM_EK`) and 16 (`FTPM_AK`) with their SHA-256 and locks them, so every platform token binds the EK and the AK without credential activation     |
-| 0036      | this PoC, EK stability          | rdv3: the fTPM endorsement seed is HKDF-SHA256 of the RSE HUK (`rse_huk_derive()`, label `TF-A RD-V3 EL3 fTPM EPS v1`), so the EK and the AK are the same on every boot                                                                                                                                           |
+| Patches   | Origin                          | Content |
+| --------- | ------------------------------- | ------- |
+| 0001–0009 | RD-INFRA fork, cherry-picked    | RD-V3 commits upstream lacks: SMMUv3, BL31 size and stack, graceful reset, CPER buffer range, RSE comms embed protocol with RME, PCIe layout from SDS, GPC on the PCIe SMMUs |
+| 0010–0012 | this PoC, for the upstream base | BL31 translation tables on every RD-V3 variant, revert of the switch to SFCP for the AP to RSE calls, blocking MHU wait between the transfers of a reply |
+| 0013–0016 | this PoC, DRTM                  | SMMU save and restore, DRTM fixes, generic PCR hooks |
+| 0017      | this PoC, TPM SP                | rdv3: the TPM SP (`NRD_TPM_SP`): memory map, SPMC manifest and tb_fw_config entries, BL31 in DRAM, handoff page, SPMD logical partition that sends CRB commands and the D-CRTM hash sequence at locality 4 |
+| 0018–0025 | this PoC, DRTM                  | RD-V3 DRTM support, NS DRAM in the DRTM address map, DEN0113 event data, DCE, debug/lifecycle and unused-bank measurements, the DRTM measurements as TPM commands to the SP |
+| 0026–0029 | this PoC, FIRME attestation     | FIRME attestation service enabled on RD-V3 with `ENABLE_RMM=1`, RD-V3 carveout for the `RMM_RESERVE_MEMORY` SMC, `CPTR_EL3.TTA` in `SMCCC_ARCH_FEATURE_AVAILABILITY`, the RMM platform token fetched whole from the RSE and returned in hunks (upstream TF-RMM boot) |
+| 0030      | this PoC, DRTM evidence         | `DRTM_PRINT_EVENT_LOG`: the DRTM Event Log of each launch printed on the secure UART for the verifier |
+| 0031      | this PoC, FIRME attestation     | rdv3: an OP_CONFLICT retry of `PAT_GET` (RSE request pending) redoes the RSE call with the challenge of the request instead of an empty one |
+| 0032      | this PoC, EK and AK binding     | rdv3: BL31 extends RSE slots 15 (`FTPM_EK`) and 16 (`FTPM_AK`) with the SHA-256 the TPM SP reports and locks them, so every platform token binds the EK and the AK without credential activation |
+| 0033      | this PoC, EK stability          | rdv3: the TPM SP endorsement seed is HKDF-SHA256 of the RSE HUK (`rse_huk_derive()`, label `TF-A RD-V3 TPM SP EPS v1`), so the EK and the AK are the same on every boot |
+| 0034      | this PoC, TPM SP measurement    | rdv3: BL2 measures the SPMC, its manifest and the TPM SP package into RSE slots 17-19 |
 
 Each fork patch names its RD-INFRA-2025.07.03 commit in its message. The
 SFCP revert is needed because the RD-INFRA RSE speaks only the RSE comms
 protocol. The MHU patch fixes the realm attestation key request of the
 RMM, which failed with `mhu_receive_data err=-6`. With the platform token
 patch, BL31 waits for the whole token, and the RMM prints no error for each
-retry while the RSE signs it. build-scripts patch 0003 adapts the scripts to
-upstream TF-A, TF-RMM and tf-a-tests (output paths, tool paths, mbedTLS
-from TF-A's `contrib/mbed-tls`, `ENABLE_FEAT_RME` and `ENABLE_RMM`, the RMM
-built with `RMM_EL3_COMPAT_RESERVE_MEM=OFF` so that its memory, including
-the 16MB granule tracking array, comes from the TF-A carveout, upstream
-TF-A option names for the tf-a-tests build, `PLAT_TFTF_TESTS`), and 0004
-signs the EK certificate with the drtm-poc test CA. 0005 builds TF-A with
-`DRTM_PRINT_EVENT_LOG=1` when DRTM is enabled (`PLAT_DRTM_PRINT_EVENT_LOG=0`
-to disable). The container-scripts patches clone
-dtc over HTTPS (`git://git.kernel.org` is often blocked) and install
-`pyelftools`, which upstream TF-RMM needs to build its EL0 apps. The tf-m
+retry while the RSE signs it. build-scripts patch 0001 adds
+`PLAT_ENABLE_TPM_SP` (the Trusted Services build, `build-trusted-services.sh`,
+the SP package in the FIP and its certificate) and `PLAT_ENABLE_DRTM`; 0003
+adapts the scripts to upstream TF-A, TF-RMM and tf-a-tests (output paths,
+tool paths, mbedTLS from TF-A's `contrib/mbed-tls`, `ENABLE_FEAT_RME` and
+`ENABLE_RMM`, the RMM built with `RMM_EL3_COMPAT_RESERVE_MEM=OFF` so that its
+memory, including the 16MB granule tracking array, comes from the TF-A
+carveout, upstream TF-A option names for the tf-a-tests build,
+`PLAT_TFTF_TESTS`), and 0004 signs the EK certificate with the drtm-poc test
+CA. 0005 builds TF-A with `DRTM_PRINT_EVENT_LOG=1` when DRTM is enabled
+(`PLAT_DRTM_PRINT_EVENT_LOG=0` to disable). The container-scripts patches
+clone dtc over HTTPS (`git://git.kernel.org` is often blocked) and install
+`pyelftools`, which upstream TF-RMM and Trusted Services need. The tf-m
 patch lets the AP use the RSE crypto service's key derivation from the HUK,
-which TF-A 0036 needs (RD-V3 RSE only).
+which TF-A 0033 needs (RD-V3 RSE only).
 
 The patch series are `git format-patch` output on top of the revisions the
 RD-V3 DRTM manifest pins. In a repo checkout that also has `drtm-poc` and
-`ms-tpm-20-ref` (top level, next to `tf-a`), apply them with:
+`trusted-services` (top level, next to `tf-a`), apply them with:
 
 ```sh
 drtm-poc/scripts/apply-patches.sh        # git am onto a local rdv3-drtm-poc branch
@@ -325,36 +394,43 @@ To refresh a series after changing a repository, commit on the
 Without repo:
 
 ```sh
-git clone https://github.com/microsoft/ms-tpm-20-ref
-git -C ms-tpm-20-ref checkout ee21db0a941decd3cac67925ea3310873af60ab3
-git -C ms-tpm-20-ref submodule update --init external/wolfssl
+git clone https://git.trustedfirmware.org/TS/trusted-services.git
+git -C trusted-services checkout c9865ee36a2f0e4a48f01cee731a36b2bf8c2216
 ```
 
 ### Build (in the rdinfra container)
 
 ```sh
-PLAT_ENABLE_EL3_FTPM=1 ./build-scripts/build-test-uefi.sh -p rdv3 all
+PLAT_ENABLE_TPM_SP=1 ./build-scripts/build-test-uefi.sh -p rdv3 all
 ```
 
-This passes `NRD_EL3_FTPM=1` to TF-A and `-D EDK2_ENABLE_EL3_FTPM=TRUE`
-to EDK2. On the EDK2 side that adds:
+This builds the SP (`deployments/ftpm/config/rdv3-sp`), packages it with
+`sptool` into `ftpm.pkg` and adds it to the FIP (with its certificate), and
+passes `NRD_TPM_SP=1` to TF-A and `-D EDK2_ENABLE_TPM_SP=TRUE` to EDK2. TF-A
+needs the S-EL2 SPMC (`SPD=spmd SPMD_SPM_AT_SEL2=1`, the RD-V3 default with
+Hafnium and StMM). On the EDK2 side that adds:
 
-* the TPM2 ACPI table and an `MSFT0101` device (`TPM0`) for the OS,
-* `Tpm2DeviceLibCrbSmc` (SgiPkg), the TPM2 device library for the CRB/SMC
-  interface, and the CRB pages in the PEI/DXE MMU map,
-* the TCG2 stack (`SgiPkg/El3Ftpm.dsc.inc`): El3FtpmConfigPei (TPM 2.0
+* the TPM2 ACPI table (start method 15, with the SP's FF-A ID `0x8002` in
+  the start method parameters) and an `MSFT0101` device (`TPM0`) for the OS,
+* `Tpm2DeviceLibCrbFfa` (SgiPkg), the TPM2 device library for the CRB/FF-A
+  interface (`FFA_MSG_SEND_DIRECT_REQ` from EL2/EL1 to the SP), and the CRB
+  pages of localities 0-3 in the PEI/DXE MMU map,
+* the TCG2 stack (`SgiPkg/TpmSp.dsc.inc`): TpmSpConfigPei (TPM 2.0
   device selection, replaces Tcg2ConfigPei which defaults to TPM 1.2), Tcg2Pei
   (TPM2_Startup, firmware measurements), Tcg2Dxe (EFI_TCG2_PROTOCOL, event
   log handed to Linux) and Tcg2ConfigDxe (Device Manager > TCG2
   Configuration).
 
 `PcdTpm2HashMask` is `0x6` (SHA256/SHA384) and only those hash instances
-are linked: the fTPM supports SHA-1 too but only allocates SHA-256 and SHA-384
-(the ms-tpm-20-ref default since v1.83). With `0x7` Tcg2Pei keeps the SHA-1
+are linked. The SP allocates only those banks (Trusted Services 0006,
+`CFG_FTPM_PCR_BANKS`): the ms-tpm-20-ref of Trusted Services implements and
+by default allocates SHA-1 too. A bank the TPM allocates but `PcdTpm2HashMask`
+leaves out makes Tcg2Pei reallocate the banks and reset the platform, which
+loops forever with volatile TPM state. With `0x7` Tcg2Pei keeps the SHA-1
 bit (it only drops algorithms the TPM does not support), so every event is
 also hashed with SHA-1 and that digest is dropped with "Event log has HashAlg
-unsupported by PCR bank (0x4)". Do not change the PCR banks in the TCG2 menu: Tcg2Pei would
-reallocate them and reset, and with volatile TPM state that loops forever.
+unsupported by PCR bank (0x4)". Do not change the PCR banks in the TCG2 menu
+for the same reason.
 Measured boot: `DxeTpm2MeasureBootLib` in SecurityStubDxe measures loaded
 PE/COFF images (PCR 2/4) and the GPT (PCR 5); `DxeTpmMeasurementLib`
 lets other DXE drivers log measurements. TCG2 physical presence requests
@@ -363,21 +439,26 @@ call Tcg2PhysicalPresenceLibProcessRequest).
 
 ### Test
 
-No kernel rebuild is needed: the Debian 6.12 kernel has `CONFIG_TCG_CRB=y`.
+The kernel needs the CRB over FF-A driver (`tpm_crb_ffa`, upstream Linux,
+not in 6.12): the DRTM kernel has it (`kernel/drtm-patches/0022`,
+`CONFIG_ARM_FFA_TRANSPORT=y`, `CONFIG_TCG_ARM_CRB_FFA=y`). The stock Debian
+6.12 kernel has no FF-A start method and does not find the TPM.
 
-* Secure UART: `fTPM: initialising, CRB at 0xf7400000` and
-  `fTPM: ready (PoC, volatile NV)` during BL31 setup.
-* Linux: `/dev/tpm0` and `/dev/tpmrm0`;
+* Secure UART: `TPM SP: ready, locality 4 for SPMD LP 0xffc0` during BL31
+  setup.
+* Linux: `ffa-crb ...: ABI version <major>.<minor>`, `/dev/tpm0` and
+  `/dev/tpmrm0`;
+  `/sys/class/tpm/tpm0/pcr-sha384/0` holds the firmware measurements.
 
 ---
 
 # DRTM (TF-A BL31)
 
 `PLAT_ENABLE_DRTM=1` builds TF-A with `DRTM_SUPPORT=1` (experimental in TF-A).
-Use it together with `PLAT_ENABLE_EL3_FTPM=1`:
+Use it together with `PLAT_ENABLE_TPM_SP=1`:
 
 ```sh
-PLAT_ENABLE_EL3_FTPM=1 PLAT_ENABLE_DRTM=1 ./build-scripts/build-test-uefi.sh -p rdv3 all
+PLAT_ENABLE_TPM_SP=1 PLAT_ENABLE_DRTM=1 ./build-scripts/build-test-uefi.sh -p rdv3 all
 ```
 
 RD-V3 platform hooks (`plat/arm/board/neoverse_rd/platform/rdv3/rdv3_drtm.c`):
@@ -389,30 +470,39 @@ RD-V3 platform hooks (`plat/arm/board/neoverse_rd/platform/rdv3/rdv3_drtm.c`):
   virtualization SMMUs (`0x280000000 + n * 0x8000000`). PoC: the FVP RoS
   virtio-mmio devices are not behind an SMMU and are not reported;
 * TPM features: firmware hashing with the Event Log algorithm. With
-  `NRD_EL3_FTPM=1` it defaults to SHA-384 (`MBOOT_TPM_HASH_ALG ?= sha384`,
+  `NRD_TPM_SP=1` it defaults to SHA-384 (`MBOOT_TPM_HASH_ALG ?= sha384`,
   DEN0113 R48000: SHA-384 is required when the TPM implements it); override
   with `MBOOT_TPM_HASH_ALG=sha256`. The DRTM Event Log buffer is 2 KB;
 * errors: kept in RAM (lost on cold boot). Upstream TF-A ends DRTM
   remediation with a panic.
 
-fTPM wiring: the DRTM core calls two new weak hooks
-(`plat_drtm_tpm_reset_pcrs`, `plat_drtm_tpm_extend`). On RD-V3:
+TPM wiring: the DRTM core calls the weak hooks `plat_drtm_tpm_reset_pcrs`,
+`plat_drtm_tpm_extend` and `plat_drtm_tpm_cap_unused_banks`. On RD-V3 BL31
+sends TPM commands to the TPM SP as the SPMD logical partition (FF-A ID
+`0xFFC0`), through the Secure CRB of locality 4 (`rdv3_tpm_sp.c`):
 
-* reset: `TPM2_PCR_Reset` is never allowed at locality 4 for the DRTM PCRs
+* reset: `TPM2_PCR_Reset` is never allowed for the DRTM PCRs
   (`TPM_RC_LOCALITY`, 0x907). The TCG model resets them with the locality 4
-  `_TPM_Hash_Start`/`_TPM_Hash_End` sequence, so BL31 calls the fTPM
-  directly (`ftpm_drtm_reset_pcrs()`, i.e. what `_TPM_Hash_End()` does
-  before its extend: `PCRResetDynamics()`, PCR 17-22 to zero);
-* extend: every DRTM Event Log digest is extended at locality 4 into the
-  bank of its algorithm (`ftpm_drtm_extend()`). The DRTM Event Log has one
-  algorithm, the firmware hash algorithm advertised in the DRTM TPM features
-  (`plat_drtm_get_tpm_features()`, SHA-384 on RD-V3). The launch fails if
-  that bank is not allocated. That bank of PCR 17/18 equals a replay of the
-  DRTM Event Log from zero; the other banks stay at zero after the reset. The
-  OS at locality 0 can neither reset nor extend them.
+  `_TPM_Hash_Start`/`_TPM_Hash_Data`/`_TPM_Hash_End` sequence. The reset hook
+  only arms the sequence, and the DCE measurement of PCR 17 (DEN0113 4.8.2)
+  runs it: `_TPM_Hash_Data` with `DCE_digest`, so that `_TPM_Hash_End`
+  resets PCR 17-22 and extends PCR 17 of every bank with the bank's hash of
+  `DCE_digest`, which is the DCE event of the DRTM Event Log;
+* cap: BL31 reads the allocated banks (`TPM2_GetCapability(TPM_CAP_PCRS)`)
+  and extends PCR 17/18 of every bank but the Event Log's with a zero digest,
+  so that no other bank holds a value the Event Log does not describe;
+* extend: every later DRTM Event Log digest is a `TPM2_PCR_Extend` at
+  locality 4 (empty password session for the PCR) into the bank of its
+  algorithm.
+  The DRTM Event Log has one algorithm, the firmware hash algorithm
+  advertised in the DRTM TPM features (`plat_drtm_get_tpm_features()`,
+  SHA-384 on RD-V3). The launch fails if a TPM command fails. That bank of
+  PCR 17/18 equals a replay of the DRTM Event Log from zero. The OS at
+  locality 0 can neither reset nor extend them, and cannot reach the Secure
+  CRB of locality 4.
 
 Expected on the secure UART after a dynamic launch:
-`DRTM: fTPM PCR17-22 reset (D-CRTM, locality 4)`, then, with
+`DRTM: TPM PCR17-22 reset and DCE measured (locality 4)`, then, with
 `DRTM_PRINT_EVENT_LOG=1` (the build-scripts default with DRTM), the Event Log
 of the launch as hex between `-----BEGIN DRTM EVENT LOG-----` and
 `-----END DRTM EVENT LOG-----` (`verify-drtm-evidence.py event-log`).
@@ -427,23 +517,26 @@ onwards). Its attestation service returns the platform attestation token
 (PAT) with `FIRME_ATTEST_PAT_GET`. On RD-V3, the token comes from the RSE: the
 CCA platform token, signed by the RSE initial attestation key (IAK), with the
 caller's challenge as its nonce (claim 10) and the measured boot software
-components (claim 2399: RSE, AP BL1/BL2, BL31, RMM, ...). The Non-secure
+components (claim 2399: RSE, AP BL1/BL2, BL31, RMM, and with the TPM SP
+the SPMC, its manifest and the TPM SP, ...). The Non-secure
 instance of the service uses `rse_initial_attest_get_token()`, the Realm
 instance the delegated attestation.
 
 The PAT vouches for the firmware, but not for what the DRTM launched. The
-DRTM measurements are in PCR 17/18 (SHA-384 bank) of the EL3 fTPM. The
+DRTM measurements are in PCR 17/18 (SHA-384 bank) of the TPM SP. The
 evidence binds both:
 
 ```text
 verifier nonce N
   -> TPM2_Quote(PCR 17/18, qualifying data N), signed by the AK
        AK certified by the EK (credential activation)
-       EK certified by the EK CA (EK certificate in NV 0x01C00016, by BL31)
+       EK certified by the EK CA (EK certificate in NV 0x01C00016, by the
+       TPM SP)
   -> FIRME_ATTEST_PAT_GET(challenge = SHA-384(quote.msg || quote.sig))
        signed by the RSE IAK; software components include BL31, which
-       implements the DRTM service (DCE) and the fTPM, and FTPM_EK, the
-       EK that BL31 measured into the RSE at boot
+       implements the DRTM service (DCE), the SPMC, its manifest and the
+       TPM SP (FTPM_SP), which run the TPM, and FTPM_EK, the EK that BL31
+       measured into the RSE at boot
 ```
 
 The verifier then:
@@ -459,13 +552,13 @@ The verifier then:
    that its `FTPM_EK` component is the EK of `ek.pub` and the reference
    values of its software components.
 
-### Firmware AK (TF-A 0035)
+### Firmware AK (TF-A 0032, Trusted Services 0005)
 
 The credential activation needs a round trip with the verifier between the
 keys and the quote, which a background-check verifier (Veraison, OSFV's FIRME
 attestation tests) has no room for, and an AK the guest creates is new on
-every boot (it is not a primary key). BL31 therefore also creates the AK at
-boot, after the EK certificate:
+every boot (it is not a primary key). The TPM SP therefore also creates the
+AK at boot, after the EK certificate:
 
 * `TPM2_CreatePrimary` in the endorsement hierarchy: ECC NIST P-384,
   SHA-384 name, ECDSA-SHA384, fixedTPM, fixedParent, sensitiveDataOrigin,
@@ -474,9 +567,11 @@ boot, after the EK certificate:
   `0x81010100` (`FTPM_AK_HANDLE`) of the owner range: platform auth may only
   make platform hierarchy objects persistent. The OS can evict the AK, but
   cannot put another key there that slot 16 vouches for;
-* RSE slot 16 extended with SHA-256(AK `TPMT_PUBLIC`) and locked, reported
-  as the `FTPM_AK` software component (secure UART:
-  `fTPM: FTPM_AK measured into RSE slot 16`).
+* SHA-256(AK `TPMT_PUBLIC`) written into the handoff page; BL31 extends
+  RSE slot 16 with it and locks it, reported as the `FTPM_AK` software
+  component (secure UART: `TPM SP: FTPM_AK measured into RSE slot 16`).
+  The SP has no RSE access of its own; BL31 trusts the digest because BL2
+  measured the SP and only BL31 and the SP can write the handoff page.
 
 The guest quotes with that AK (`firme-tpm-evidence.sh fw-keys` or
 `evidence`), and the verifier checks that the token's `FTPM_AK` component
@@ -486,44 +581,49 @@ binds the quote to the platform, and the IAK is the only trust anchor. The
 RSE runtime has to let the AP extend slot 16, as it does slot 15.
 
 The quote is the same evidence a discrete TPM would give. The PAT adds that
-the fTPM and the DRTM service run in the BL31 the RSE measured, which is
-what makes the EL3 fTPM trustworthy. The PAT is fresh because the quote it
+the DRTM service runs in the BL31 the RSE measured and the TPM in the SP
+and SPMC the RSE measured, which is what makes the firmware TPM
+trustworthy. The PAT is fresh because the quote it
 is bound to carries the verifier nonce.
 
 The challenge alone only shows that the PAT was made after the quote, not
 that both come from the same platform: a quote of one machine could be
-passed to `PAT_GET` on another. The `FTPM_EK` component closes that: BL31
-creates the EK at boot, extends RSE measurement slot 15 with
-SHA-256(EK `TPMT_PUBLIC`) and locks it (secure UART:
-`fTPM: FTPM_EK measured into RSE slot 15`). The token reports the slot
+passed to `PAT_GET` on another. The `FTPM_EK` component closes that: the
+TPM SP creates the EK at boot and reports SHA-256(EK `TPMT_PUBLIC`), and
+BL31 extends RSE measurement slot 15 with it and locks it (secure UART:
+`TPM SP: FTPM_EK measured into RSE slot 15`). The token reports the slot
 as SHA-256(32 zero bytes || that digest), the RSE extend of an empty slot.
 With the IAK signature verified, the EK is bound to the platform by the RSE,
 the AK to the EK by the credential activation, and the quote to the AK: the
 EK certificate and its CA are no longer needed for that link.
 
-### Endorsement seed (TF-A 0036, TF-M 0001)
+### Endorsement seed (TF-A 0033, TF-M 0001, Trusted Services 0004)
 
-The fTPM state is in RAM, so the TPM is manufactured on every cold boot. With
+The TPM SP state is in RAM, so the TPM is manufactured on every cold boot. With
 a random Endorsement Primary Seed (EPS) the EK, and the AK, a primary of the
 endorsement hierarchy, would change on every boot, which a TPM's EK should
 not (on the FVP the random source, RNDR, happens to repeat on every run).
-ms-tpm-20-ref takes the EPS from `_plat__GetEPS()` when built with
-`USE_PLATFORM_EPS`, which the fTPM is; the platform gives the seed with
-`ftpm_set_eps()` before `ftpm_init()`, and without one the seed is random.
+With Trusted Services patch 0004, ms-tpm-20-ref takes the EPS from
+`_plat__GetEPS()` (`MS_TPM_USE_PLATFORM_EPS`); the SP gives it the seed from
+the handoff page, and without one the seed is random.
 
-On RD-V3, BL31 brings the AP-RSE comms up before the fTPM and derives the 64
-byte EPS from the RSE hardware unique key (HUK) with the RSE crypto service:
-HKDF-SHA256 of the HUK with the info `TF-A RD-V3 EL3 fTPM EPS v1`
+On RD-V3, BL31 brings the AP-RSE comms up, derives the 64 byte EPS from the
+RSE hardware unique key (HUK) with the RSE crypto service and puts it into
+the handoff page before the SPMC starts the SP:
+HKDF-SHA256 of the HUK with the info `TF-A RD-V3 TPM SP EPS v1`
 (`rse_huk_derive()`, `lib/psa/rse_key_derivation.c`). The RSE derives a
 subkey of the HUK for the caller's client ID before any derivation, so the
 seed is unique to the device and to the AP, the same on every boot, and
 never the key an RSE partition derives. The RD-INFRA RSE only lets the AP
 export public keys from the crypto service: TF-M patch 0001 also allows the
 key derivation functions, with the HUK as the only input key. The secure
-UART then shows `fTPM: endorsement seed from the platform (same EK on every
-boot)`; with an RSE without the patch, the derivation fails (`fTPM: cannot
-derive the endorsement seed from the RSE HUK`) and the fTPM falls back to
-`fTPM: random endorsement seed`.
+UART then shows `TPM SP: handoff with entropy from ... and the EPS` and,
+from the SP, `Endorsement Primary Seed from the platform`; with an RSE
+without the patch, the derivation fails (`TPM SP: cannot derive the
+endorsement seed from the RSE HUK`) and the SP falls back to a random seed
+(`No platform Endorsement Primary Seed of 64 bytes, using a random one`).
+The label differs from the EL3 fTPM's, so the EK and the AK differ from
+those of the EL3 fTPM builds.
 
 The EK and the AK then change only with the HUK (another device, or another
 FVP OTP), the label, or the key templates. The storage and platform seeds
@@ -538,11 +638,12 @@ be Realm Extensible Measurements (CCA token claim 44239), but those are in
 the RMM-signed Realm token and need a Realm; here the launch is in the
 Normal world.
 
-## EK certificate (BL31)
+## EK certificate (TPM SP)
 
-With `FTPM_EK_CA_KEY` and `FTPM_EK_CA_CERT` (set by build-scripts with
-`PLAT_ENABLE_EL3_FTPM=1`, from `keys/`), BL31 does, after manufacturing the
-fTPM on every cold boot:
+With `CFG_FTPM_EK_CA_KEY` and `CFG_FTPM_EK_CA_CERT` (set by build-scripts
+with `PLAT_ENABLE_TPM_SP=1`, from `keys/`), the TPM SP does, after
+manufacturing the TPM on every cold boot (Trusted Services 0005,
+`ftpm_ek.c`):
 
 * `TPM2_Startup(CLEAR)`;
 * `TPM2_CreatePrimary` of the EK with TCG EK Credential Profile 2.5 template
@@ -553,24 +654,24 @@ fTPM on every cold boot:
   extKeyUsage `tcg-kp-EKCertificate`, authorityKeyIdentifier of the CA,
   serial number from the hash of the EK;
 * the signature with the CA key, loaded with `TPM2_LoadExternal` into the
-  NULL hierarchy and used with `TPM2_Sign` (the fTPM's wolfCrypt has no ECC
-  signing or ASN.1 of its own);
+  NULL hierarchy and used with `TPM2_Sign`, so the SP needs no ECC signing
+  or ASN.1 library of its own;
 * `TPM2_NV_DefineSpace` (platform hierarchy, `0x01C00016`, the ECC NIST
   P-384 EK certificate index), `TPM2_NV_Write`, `TPM2_NV_WriteLock`;
 * `TPM2_Shutdown(CLEAR)` and `_TPM_Init`, so EDK2 still finds an unstarted
   TPM.
 
 The secure UART then shows
-`fTPM: EK certificate (ECC P-384) in NV index 0x1c00016, <n> bytes`.
-A failure is logged and leaves the fTPM without a certificate.
+`EK certificate (ECC P-384) in NV index 0x1c00016, <n> bytes` (SP log).
+A failure is logged and leaves the TPM without a certificate.
 
 The EK is the same on every boot (its seed comes from the RSE HUK, see
-[Endorsement seed](#endorsement-seed-tf-a-0036-tf-m-0001)); the certificate is
-signed again on every boot. The trust is in the CA, not in a known EK.
-The CA private key is in the BL31 image, so anyone with the image can issue
-EK certificates. The EK binding does not depend on it: the `FTPM_EK`
-component of the platform token, signed with the RSE IAK, names the EK of
-this platform (TF-A patch 0035).
+[Endorsement seed](#endorsement-seed-tf-a-0033-tf-m-0001-trusted-services-0004)); the
+certificate is signed again on every boot. The trust is in the CA, not in a
+known EK. The CA private key is in the TPM SP image, so anyone with the
+image can issue EK certificates. The EK binding does not depend on it: the
+`FTPM_EK` component of the platform token, signed with the RSE IAK, names
+the EK of this platform (TF-A patch 0032).
 
 Create a new test CA with `scripts/gen-ek-ca.sh <dir>` and build with
 `PLAT_FTPM_EK_CA_DIR=<dir>`.
@@ -614,7 +715,7 @@ cd /root/drtm-poc
 ./firme-tpm-evidence.sh export ev                   # -> host
 ```
 
-or with the firmware AK (TF-A 0035), in one step for one nonce:
+or with the firmware AK (TF-A 0032), in one step for one nonce:
 
 ```sh
 ./firme-tpm-evidence.sh evidence ev nonce.bin       # fw-keys + quote + pat
@@ -675,7 +776,7 @@ that one: `verify-drtm-evidence.py event-log "$SEC" drtm-event-log.bin` and
 
 Open points:
 
-* the guest flow passes on the FVP (EL3 fTPM, Debian 13 guest with
+* the guest flow passed on the FVP with the earlier EL3 fTPM (Debian 13 guest with
   tpm2-tools 5.7, kernel patches `0020` and `0021`): EK certificate, credential
   activation, quote of sha384:17,18, replay of the kernel's DRTM event log
   and the PAT bound to the quote, signed by the CPAK from
@@ -685,7 +786,7 @@ Open points:
   [7. Run the FIRME attestation tests
   (OSFV)](#7-run-the-firme-attestation-tests-osfv)) use the firmware AK with
   the `firme-rdv3` Veraison scheme (`veraison-schemes`), references from the
-  first boot (trust on first use), and check the `FTPM_EK` and `FTPM_AK` bindings (TF-A 0035)
+  first boot (trust on first use), and check the `FTPM_EK` and `FTPM_AK` bindings (TF-A 0032)
   across a restart of the model; the `DLME_EP` event data holds an
   address, so if it differs from boot to boot, the quoted PCR 18 does too and
   the PCR digest reference of one boot does not hold for the next;
@@ -693,7 +794,13 @@ Open points:
   expected DRTM event digests and PAT software components of a known-good
   build (`--ref-pcr`, `--ref-component`) are not generated yet;
 * all roots are test keys: EK CA, the RSE dummy GUK (so the CPAK), TCI
-  mode.
+  mode;
+* TPM SP: not yet built or run on the FVP. The SPMD logical
+  partition's direct requests to the SP run with Normal world interrupts
+  left to the SPMC (`ns-interrupts-action` of the SP manifest), the CRB
+  copies in Trusted Services use `memcpy` on device memory, and the entropy
+  handoff assumes the FVP has FEAT_RNG (else the RSE random number service,
+  else a weak counter-based seed, logged).
 
 ---
 
@@ -757,8 +864,14 @@ Debian 6.12.107-1 source):
   address space is 64 GiB, while the second DRAM bank is at `0x8080000000`
   (`PAT_GET` failed with -2, secure UART
   `mmap_add_dynamic_region failed rc=-34`).
+* `0022`: the TPM CRB over FF-A driver (`tpm_crb_ffa`, `CONFIG_TCG_ARM_CRB_FFA`)
+  and the FF-A start method of `tpm_crb` (ACPI TPM2 start method 15),
+  backported from upstream Linux for the TPM SP. Only FF-A v1.1 direct
+  requests: the FF-A driver of 6.12 negotiates v1.1, so the `DIRECT_REQ2`
+  path of upstream is left out.
 
-Build: `ARM64_DRTM=y ARM_FIRME_ATTEST=y` on top of the Debian config, default
+Build: `ARM64_DRTM=y ARM_FIRME_ATTEST=y ARM_FFA_TRANSPORT=y TCG_ARM_CRB_FFA=y`
+on top of the Debian config, default
 policy `auto` (`drtm=off|auto|enforce` overrides). `ARM_FIRME_ATTEST` selects
 `TSM_REPORTS` and makes `CONFIGFS_FS` built in (a module in Debian; the
 exports and CRCs stay the same and modprobe sees it as built in). The build
@@ -766,16 +879,17 @@ script applies each patch of the directory once and lists them in
 `.extra-patches-applied`, so new patches go on an already built tree.
 
 ```sh
-SRC=linux-drtm EXTRA_CONFIG="ARM64_DRTM=y EFI_STUB_DRTM_DEFAULT_OFF=n EFI_STUB_DRTM_DEFAULT_AUTO=y ARM_FIRME_ATTEST=y" \
+SRC=linux-drtm EXTRA_CONFIG="ARM64_DRTM=y EFI_STUB_DRTM_DEFAULT_OFF=n EFI_STUB_DRTM_DEFAULT_AUTO=y ARM_FIRME_ATTEST=y ARM_FFA_TRANSPORT=y TCG_ARM_CRB_FFA=y" \
 	OUT_SUFFIX=.drtm scripts/build-debian-kernel.sh <work> <debian config>
 ```
 
 Install in the guest: `install-rebuilt-kernel.sh /root/drtm-poc/vmlinuz-6.12.107+deb13-arm64.drtm drtm`.
-Firmware: `PLAT_ENABLE_EL3_FTPM=1 PLAT_ENABLE_DRTM=1`.
+Firmware: `PLAT_ENABLE_TPM_SP=1 PLAT_ENABLE_DRTM=1`.
 
 Expected: UEFI console `EFI stub: DRTM: interface version 1.0`; secure UART
 `DRTM service handler: dynamic launch` and
-`DRTM: fTPM PCR17-22 reset (D-CRTM, locality 4)`; kernel
+`DRTM: TPM PCR17-22 reset and DCE measured (locality 4)`; kernel
+`ffa-crb ...: ABI version ...`,
 `DRTM: event log of N bytes in securityfs drtm/binary_event_log`,
 `arm-firme: attestation service 1.0, PAT_GET ...` and `DRTM: launch completed`;
 PCR 17/18 (sha384) in `/sys/class/tpm/tpm0/pcr-sha384/17` and `18` no

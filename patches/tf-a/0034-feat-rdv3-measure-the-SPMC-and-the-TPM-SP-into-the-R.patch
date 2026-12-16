@@ -1,0 +1,71 @@
+From a14fb0dfd2da53ce45c831f721a39eafe8a62c46 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Wed, 16 Dec 2026 11:22:22 +0100
+Subject: [PATCH 34/34] feat(rdv3): measure the SPMC and the TPM SP into the
+ RSE
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+With NRD_TPM_SP=1 the TPM runs in a secure partition, not in BL31, so
+the platform token vouches for the TPM only if it measures the SP and
+the code that isolates it. BL2 measures the SPMC (BL32, slot 17), its
+manifest, which sets the memory of every SP (TOS_FW_CONFIG, slot 18),
+and the TPM SP package (FTPM_SP, slot 19) into the RSE.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ .../platform/rdv3/rdv3_bl2_measured_boot.c    | 37 +++++++++++++++++++
+ 1 file changed, 37 insertions(+)
+
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl2_measured_boot.c b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl2_measured_boot.c
+index fdc06daaa..5c67c44e3 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl2_measured_boot.c
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_bl2_measured_boot.c
+@@ -50,6 +50,43 @@ struct rse_mboot_metadata rdv3_rse_mboot_metadata[] = {
+ 		.lock_measurement = false
+ 	},
+ #endif /* ENABLE_RMM */
++#if NRD_TPM_SP
++	/*
++	 * The SPMC, its manifest, which sets the memory of every SP, and the
++	 * TPM SP package: the TPM is in the SP and the token must vouch for it,
++	 * as it does for BL31. Slots 15 and 16 hold the TPM's EK and AK
++	 * (rdv3_tpm_sp.c).
++	 */
++	{
++		.id = BL32_IMAGE_ID,
++		.slot = U(17),
++		.signer_id_size = SIGNER_ID_MIN_SIZE,
++		.sw_type = MBOOT_BL32_IMAGE_STRING,
++		.lock_measurement = false
++	},
++	{
++		.id = TOS_FW_CONFIG_ID,
++		.slot = U(18),
++		.signer_id_size = SIGNER_ID_MIN_SIZE,
++		.sw_type = MBOOT_TOS_FW_CONFIG_STRING,
++		.lock_measurement = false
++	},
++	{
++		/*
++		 * The second SP of tb_fw_config, after StMM; the SP image IDs
++		 * of the platform owner start at SP_PKG5_ID with a dualroot CoT
++		 */
++#if defined(ARM_COT_dualroot)
++		.id = SP_PKG6_ID,
++#else
++		.id = SP_PKG2_ID,
++#endif
++		.slot = U(19),
++		.signer_id_size = SIGNER_ID_MIN_SIZE,
++		.sw_type = "FTPM_SP",
++		.lock_measurement = false
++	},
++#endif /* NRD_TPM_SP */
+ 	{
+ 		.id = RSE_MBOOT_INVALID_ID
+ 	}
+-- 
+2.55.0
+

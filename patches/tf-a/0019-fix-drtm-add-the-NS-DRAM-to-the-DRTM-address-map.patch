@@ -1,7 +1,7 @@
-From 71cc14d7e7f9c492f266b87d71eb4d25e24ab193 Mon Sep 17 00:00:00 2001
+From cbdacdedba3e9069bd86678bba399d1d604d6557 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20Iwanicki?= <michal.iwanicki@3mdeb.com>
 Date: Thu, 22 Oct 2026 11:21:25 +0200
-Subject: [PATCH 21/36] fix(drtm): add the NS DRAM to the DRTM address map
+Subject: [PATCH 19/34] fix(drtm): add the NS DRAM to the DRTM address map
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -56,10 +56,10 @@ index 9172ad350..0efe60c87 100644
  bool plat_has_non_host_platforms(void);
  bool plat_has_unmanaged_dma_peripherals(void);
 diff --git a/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_plat_arm_def3.h b/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_plat_arm_def3.h
-index f13032cc5..774cec50d 100644
+index 8509724e9..3147ac290 100644
 --- a/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_plat_arm_def3.h
 +++ b/plat/arm/board/neoverse_rd/common/include/nrd3/nrd_plat_arm_def3.h
-@@ -788,8 +788,13 @@
+@@ -802,8 +802,13 @@
  #if DRTM_SUPPORT
  /* Maximum size of the DRTM Event Log handed to the DLME */
  #define PLAT_DRTM_EVENT_LOG_MAX_SIZE	UL(0x800)
@@ -76,10 +76,10 @@ index f13032cc5..774cec50d 100644
  
  /*******************************************************************************
 diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_drtm.c b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_drtm.c
-index e1867b5e2..919e289db 100644
+index 850829b8a..d328cbd36 100644
 --- a/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_drtm.c
 +++ b/plat/arm/board/neoverse_rd/platform/rdv3/rdv3_drtm.c
-@@ -57,6 +57,38 @@ int plat_drtm_validate_ns_region(uintptr_t region_start, size_t region_size)
+@@ -50,6 +50,38 @@ int plat_drtm_validate_ns_region(uintptr_t region_start, size_t region_size)
  	return -1;
  }
  
