@@ -1,7 +1,7 @@
 From 99fbee883cb0a9a98d19f2c0cdb4d48bc3fa0706 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 16 Dec 2026 10:52:19 +0100
-Subject: [PATCH 4/6] feat(ms_tpm): allow a platform Endorsement Primary Seed
+Subject: [PATCH 4/5] feat(ms_tpm): allow a platform Endorsement Primary Seed
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit

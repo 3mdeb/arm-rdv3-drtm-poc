@@ -1,7 +1,7 @@
 From 18e410857c76173e5c894a48231e3ea56548df0d Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 16 Dec 2026 10:50:07 +0100
-Subject: [PATCH 1/6] fix(tpm_crb_ffa): report the error of a failed start
+Subject: [PATCH 1/5] fix(tpm_crb_ffa): report the error of a failed start
  request
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

@@ -1,7 +1,7 @@
 From a557b2a3afe240732f8583e6f310e4878f1c53b8 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 16 Dec 2026 10:51:40 +0100
-Subject: [PATCH 3/6] feat(tpm): gate the localities on the FF-A source and add
+Subject: [PATCH 3/5] feat(tpm): gate the localities on the FF-A source and add
  locality 4
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8

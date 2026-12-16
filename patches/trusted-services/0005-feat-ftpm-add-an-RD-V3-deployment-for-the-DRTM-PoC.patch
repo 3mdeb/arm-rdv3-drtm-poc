@@ -1,7 +1,7 @@
 From 147f30248d2c9e07339465dc55e68f64f2ac3f09 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 16 Dec 2026 10:58:30 +0100
-Subject: [PATCH 5/6] feat(ftpm): add an RD-V3 deployment for the DRTM PoC
+Subject: [PATCH 5/5] feat(ftpm): add an RD-V3 deployment for the DRTM PoC
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit

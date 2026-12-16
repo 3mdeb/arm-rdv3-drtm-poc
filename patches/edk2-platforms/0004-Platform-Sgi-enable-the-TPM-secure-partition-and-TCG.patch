@@ -1,4 +1,4 @@
-From 7072a2b0253507fd74371be042ff699e112fd109 Mon Sep 17 00:00:00 2001
+From fc10f74be32484b97e57700de09fe58276e38ca6 Mon Sep 17 00:00:00 2001
 From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
 Date: Wed, 16 Dec 2026 11:18:14 +0100
 Subject: [PATCH 4/4] Platform/Sgi: enable the TPM secure partition and TCG2
@@ -11,7 +11,7 @@ Use EDK2_ENABLE_TPM_SP to set PcdTpmSpEnable and add the TCG2 stack
 (TpmSpConfigPei, Tcg2Pei, Tcg2Dxe, Tcg2ConfigDxe), measured boot of
 PE/COFF images and the GPT, the TPM2 ACPI tables, and map the CRB pages
 of localities 0-3 as device memory. Set the PcdTpm2HashMask to extend
-SHA-256 and SHA-384, the banks the TPM SP allocates.
+SHA-1, SHA-256 and SHA-384, the banks the TPM SP allocates.
 
 Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
 ---
@@ -22,8 +22,8 @@ Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
  Platform/ARM/SgiPkg/SgiPlatform.dec           |  2 +
  Platform/ARM/SgiPkg/SgiPlatform.dsc.inc       | 11 ++-
  Platform/ARM/SgiPkg/SgiPlatform.fdf           |  4 +
- Platform/ARM/SgiPkg/TpmSp.dsc.inc             | 82 +++++++++++++++++++
- 8 files changed, 128 insertions(+), 3 deletions(-)
+ Platform/ARM/SgiPkg/TpmSp.dsc.inc             | 84 +++++++++++++++++++
+ 8 files changed, 130 insertions(+), 3 deletions(-)
  create mode 100644 Platform/ARM/SgiPkg/TpmSp.dsc.inc
 
 diff --git a/Platform/ARM/SgiPkg/Library/PlatformLib/PlatformLib.inf b/Platform/ARM/SgiPkg/Library/PlatformLib/PlatformLib.inf
@@ -172,10 +172,10 @@ index 47551d39..a93c2740 100644
      SECTION GUIDED EE4E5898-3914-4259-9D6E-DC7BD79403CF PROCESSING_REQUIRED = TRUE {
 diff --git a/Platform/ARM/SgiPkg/TpmSp.dsc.inc b/Platform/ARM/SgiPkg/TpmSp.dsc.inc
 new file mode 100644
-index 00000000..4e6d4b71
+index 00000000..2de91cf2
 --- /dev/null
 +++ b/Platform/ARM/SgiPkg/TpmSp.dsc.inc
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,84 @@
 +## @file
 +#  TCG2 (TPM 2.0) support for the TF-A TPM secure partition (proof of
 +#  concept).
@@ -223,14 +223,14 @@ index 00000000..4e6d4b71
 +  # gEfiTpmDeviceInstanceTpm20DtpmGuid
 +  gEfiSecurityPkgTokenSpaceGuid.PcdTpmInstanceGuid|{0x5a, 0xf2, 0x6b, 0x28, 0xc3, 0xc2, 0x8c, 0x40, 0xb3, 0xb4, 0x25, 0xe6, 0x75, 0x8b, 0x73, 0x17}
 +  #
-+  # Must match the banks the TPM SP allocates: SHA256 and SHA384
-+  # (CFG_FTPM_PCR_BANKS of the Trusted Services rdv3-sp deployment).
++  # Must match the banks the TPM SP allocates: SHA1, SHA256 and SHA384,
++  # every bank the ms-tpm-20-ref of Trusted Services implements.
 +  # A bank allocated by the TPM but missing here makes Tcg2Pei reallocate the
 +  # PCR banks and reset the platform, which loops forever because the fTPM
 +  # state is volatile. A bank set here but not allocated is only dropped from
 +  # every event ("Event log has HashAlg unsupported by PCR bank").
 +  #
-+  gEfiSecurityPkgTokenSpaceGuid.PcdTpm2HashMask|0x00000006
++  gEfiSecurityPkgTokenSpaceGuid.PcdTpm2HashMask|0x00000007
 +  gEfiSecurityPkgTokenSpaceGuid.PcdTcg2HashAlgorithmBitmap|0
 +  gEfiSecurityPkgTokenSpaceGuid.PcdTcgPhysicalPresenceInterfaceVer|"1.3"
 +  gEfiSecurityPkgTokenSpaceGuid.PcdTpm2AcpiTableRev|4
@@ -244,6 +244,7 @@ index 00000000..4e6d4b71
 +  SecurityPkg/Tcg/Tcg2Pei/Tcg2Pei.inf {
 +    <LibraryClasses>
 +      HashLib|SecurityPkg/Library/HashLibBaseCryptoRouter/HashLibBaseCryptoRouterPei.inf
++      NULL|SecurityPkg/Library/HashInstanceLibSha1/HashInstanceLibSha1.inf
 +      NULL|SecurityPkg/Library/HashInstanceLibSha256/HashInstanceLibSha256.inf
 +      NULL|SecurityPkg/Library/HashInstanceLibSha384/HashInstanceLibSha384.inf
 +  }
@@ -254,6 +255,7 @@ index 00000000..4e6d4b71
 +  SecurityPkg/Tcg/Tcg2Dxe/Tcg2Dxe.inf {
 +    <LibraryClasses>
 +      HashLib|SecurityPkg/Library/HashLibBaseCryptoRouter/HashLibBaseCryptoRouterDxe.inf
++      NULL|SecurityPkg/Library/HashInstanceLibSha1/HashInstanceLibSha1.inf
 +      NULL|SecurityPkg/Library/HashInstanceLibSha256/HashInstanceLibSha256.inf
 +      NULL|SecurityPkg/Library/HashInstanceLibSha384/HashInstanceLibSha384.inf
 +  }

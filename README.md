@@ -149,8 +149,9 @@ Expected results:
 * secure UART: `DRTM service handler: dynamic launch`,  then
   `DRTM: TPM PCR17-22 reset and DCE measured (locality 4)` (debug TF-A);
 * kernel log: `DRTM: launch completed`;
-* `/sys/class/tpm/tpm0/pcr-sha384/17` and `18` hold the DRTM measurements, and
-  the SHA-256 bank of PCR 17/18 stays at zero.
+* `/sys/class/tpm/tpm0/pcr-sha384/17` and `18` hold the DRTM measurements;
+  the SHA-1 and SHA-256 banks of PCR 17/18 are capped (extended with a zero
+  digest), so they match no DRTM Event Log.
 
 ### 7. Run the FIRME attestation tests (OSFV)
 
@@ -266,8 +267,8 @@ endorsement seed comes from the RSE hardware unique key, see
    handoff is how the SP gets entropy without a TRNG driver; the SP mixes in
    RNDR when FEAT_RNG is there.
 3. Hafnium starts the SP. The SP takes the handoff, manufactures the TPM
-   with the PCR banks SHA-256 and SHA-384 only (`CFG_FTPM_PCR_BANKS`, the
-   banks EDK2 measures into), provisions the EK certificate and the
+   (PCR banks SHA-1, SHA-256 and SHA-384, the ms-tpm-20-ref default),
+   provisions the EK certificate and the
    firmware AK (`TPM2_Startup` .. `TPM2_Shutdown`, then `_TPM_Init`), writes
    the SHA-256 of the EK and AK public areas into the handoff page, and
    waits for requests. `TPM2_Startup` is left to EDK2
@@ -311,12 +312,11 @@ TPM regions out of its `ns-memory` ranges.
 | 0003  | TPM provider: gate the localities on the FF-A source; locality 4 only for one endpoint (`CFG_FTPM_DRTM_ENDPOINT_ID`) |
 | 0004  | ms-tpm-20-ref: a platform Endorsement Primary Seed (`_plat__GetEPS()`, patch applied to the fetched ms-tpm-20-ref) |
 | 0005  | the `rdv3-sp` deployment: handoff from BL31 (EPS, entropy, EK/AK digests), volatile NV, deferred `TPM2_Startup`, EK certificate and firmware AK provisioning, signed by the test CA (`CFG_FTPM_EK_CA_KEY/CERT`) |
-| 0006  | PCR banks chosen at manufacture (`CFG_FTPM_PCR_BANKS`): this ms-tpm-20-ref allocates SHA-1 too, and EDK2 would reallocate the banks and reset forever |
 
 ### Sources
 
 ```sh
-trusted-services  upstream c9865ee36a2f0e4a48f01cee731a36b2bf8c2216 + patches/trusted-services/ (6 patches)
+trusted-services  upstream c9865ee36a2f0e4a48f01cee731a36b2bf8c2216 + patches/trusted-services/ (5 patches)
   fetches         ms-tpm-20-ref e9fc7b89d865536c46deb63f9c7d0121a3ded49c, Mbed TLS 3.6.5
 tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (34 patches)
 rmm               upstream 2daea41fca407d18a9e56e8e64482c1912972504 (no patches)
@@ -421,16 +421,15 @@ Hafnium and StMM). On the EDK2 side that adds:
   log handed to Linux) and Tcg2ConfigDxe (Device Manager > TCG2
   Configuration).
 
-`PcdTpm2HashMask` is `0x6` (SHA256/SHA384) and only those hash instances
-are linked. The SP allocates only those banks (Trusted Services 0006,
-`CFG_FTPM_PCR_BANKS`): the ms-tpm-20-ref of Trusted Services implements and
-by default allocates SHA-1 too. A bank the TPM allocates but `PcdTpm2HashMask`
+`PcdTpm2HashMask` is `0x7` (SHA1/SHA256/SHA384) and those three hash
+instances are linked: the ms-tpm-20-ref of Trusted Services allocates all
+three banks at manufacture. A bank the TPM allocates but `PcdTpm2HashMask`
 leaves out makes Tcg2Pei reallocate the banks and reset the platform, which
-loops forever with volatile TPM state. With `0x7` Tcg2Pei keeps the SHA-1
-bit (it only drops algorithms the TPM does not support), so every event is
-also hashed with SHA-1 and that digest is dropped with "Event log has HashAlg
-unsupported by PCR bank (0x4)". Do not change the PCR banks in the TCG2 menu
-for the same reason.
+loops forever with volatile TPM state (the TPM is manufactured again on
+every boot). Every firmware event is therefore also measured into the SHA-1
+bank. Do not change the PCR banks in the TCG2 menu for the same reason. The
+DRTM measurements use only the SHA-384 bank; BL31 caps PCR 17/18 of the
+SHA-1 and SHA-256 banks.
 Measured boot: `DxeTpm2MeasureBootLib` in SecurityStubDxe measures loaded
 PE/COFF images (PCR 2/4) and the GPT (PCR 5); `DxeTpmMeasurementLib`
 lets other DXE drivers log measurements. TCG2 physical presence requests
