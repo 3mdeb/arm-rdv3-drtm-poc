@@ -9,12 +9,13 @@
 #   patches/container-scripts  -> container-scripts
 #   patches/tf-m               -> tf-m
 #   patches/trusted-services   -> trusted-services
+#   patches/hafnium            -> hafnium
 #
 # The series are made with git format-patch on top of the revisions the
 # RD-V3 DRTM manifest pins: upstream TF-A and tf-a-tests for tf-a and
 # tf-a-tests, upstream Trusted Services (integration) for trusted-services,
 # which the RD-INFRA manifest does not have (clone it, see README), and the
-# RD-INFRA tags for the others (tf-m included). Each repository gets a local branch
+# RD-INFRA tags for the others (tf-m and hafnium included). Each repository gets a local branch
 # (default rdv3-drtm-poc) at its current HEAD and the patches are applied
 # with git am. Patches whose subject is already in the branch history are
 # skipped, so the script can be run again, e.g. after a repo sync.
@@ -53,6 +54,7 @@ REPOS=(
 	"container-scripts:container-scripts"
 	"tf-m:tf-m"
 	"trusted-services:trusted-services"
+	"hafnium:hafnium"
 )
 
 # git am needs a committer identity (the patch authors are kept): use a

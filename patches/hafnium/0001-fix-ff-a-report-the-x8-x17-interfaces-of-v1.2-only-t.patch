@@ -1,0 +1,108 @@
+From d759f682c6099844bf86859cc7b466c4b81d3ca5 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Thu, 17 Dec 2026 15:43:09 +0100
+Subject: [PATCH] fix(ff-a): report the x8-x17 interfaces of v1.2 only to v1.2
+ callers
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+FFA_FEATURES reports FFA_PARTITION_INFO_GET_REGS_64 and
+FFA_MSG_SEND_DIRECT_REQ2/RESP2_64 whenever Hafnium is built for FF-A
+v1.2, whatever version the caller negotiated. These interfaces pass
+arguments or results in x8-x17, which a caller of an earlier version
+does not get: the TF-A SPMD returns only x0-x7 to a normal world below
+v1.2. Linux 6.12, which negotiates v1.1, enumerated the partitions with
+FFA_PARTITION_INFO_GET_REGS because it was reported, got the descriptors
+cut after x7 and no UUID for the second partition, so no driver bound to
+it.
+
+Report them only to callers that negotiated v1.2 or later, as other
+FFA_FEATURES cases already depend on the negotiated version. The other
+v1.2 interfaces (FFA_CONSOLE_LOG) are still reported to every caller.
+
+The ffa_features test negotiates the compiled version first; a new test
+checks the answers to a v1.1 caller.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ src/api.c                              | 14 ++++++++++++-
+ test/vmapi/primary_only/primary_only.c | 27 ++++++++++++++++++++++++++
+ 2 files changed, 40 insertions(+), 1 deletion(-)
+
+diff --git a/src/api.c b/src/api.c
+index 5874f61c..6393e988 100644
+--- a/src/api.c
++++ b/src/api.c
+@@ -2508,10 +2508,22 @@ static struct ffa_value ffa_features_function(uint32_t func,
+ 	/* FF-A v1.2 features. */
+ 	case FFA_CONSOLE_LOG_32:
+ 	case FFA_CONSOLE_LOG_64:
++		if (FFA_VERSION_1_2 > FFA_VERSION_COMPILED) {
++			return ffa_error(FFA_NOT_SUPPORTED);
++		}
++
++		return api_ffa_feature_success(0);
++
++	/*
++	 * FF-A v1.2 features with arguments or results in x8-x17: not for a
++	 * caller that negotiated an earlier version, which does not get these
++	 * registers (the SPMD returns only x0-x7 to such a normal world).
++	 */
+ 	case FFA_PARTITION_INFO_GET_REGS_64:
+ 	case FFA_MSG_SEND_DIRECT_REQ2_64:
+ 	case FFA_MSG_SEND_DIRECT_RESP2_64:
+-		if (FFA_VERSION_1_2 > FFA_VERSION_COMPILED) {
++		if (FFA_VERSION_1_2 > FFA_VERSION_COMPILED ||
++		    ffa_version < FFA_VERSION_1_2) {
+ 			return ffa_error(FFA_NOT_SUPPORTED);
+ 		}
+ 
+diff --git a/test/vmapi/primary_only/primary_only.c b/test/vmapi/primary_only/primary_only.c
+index 6cbc73f1..af995a1f 100644
+--- a/test/vmapi/primary_only/primary_only.c
++++ b/test/vmapi/primary_only/primary_only.c
+@@ -206,6 +206,9 @@ TEST(ffa, ffa_features)
+ {
+ 	struct ffa_value ret;
+ 
++	/* The v1.2 interfaces with x8-x17 need a negotiated v1.2. */
++	EXPECT_EQ(ffa_version(FFA_VERSION_COMPILED), FFA_VERSION_COMPILED);
++
+ 	ret = ffa_features(FFA_ERROR_32);
+ 	EXPECT_EQ(ret.func, FFA_SUCCESS_32);
+ 
+@@ -342,6 +345,30 @@ TEST_PRECONDITION(ffa, ffa_v_1_2_features, v1_2_or_later)
+ 	EXPECT_EQ(ret.func, FFA_SUCCESS_32);
+ }
+ 
++/**
++ * Ensures that FFA_FEATURES does not report the FF-A v1.2 interfaces with
++ * arguments or results in x8-x17 to a caller that negotiated v1.1, and still
++ * reports the other v1.2 interfaces.
++ */
++TEST(ffa, ffa_features_v1_1_caller)
++{
++	struct ffa_value ret;
++
++	EXPECT_EQ(ffa_version(FFA_VERSION_1_1), FFA_VERSION_COMPILED);
++
++	ret = ffa_features(FFA_PARTITION_INFO_GET_REGS_64);
++	EXPECT_FFA_ERROR(ret, FFA_NOT_SUPPORTED);
++
++	ret = ffa_features(FFA_MSG_SEND_DIRECT_REQ2_64);
++	EXPECT_FFA_ERROR(ret, FFA_NOT_SUPPORTED);
++
++	ret = ffa_features(FFA_MSG_SEND_DIRECT_RESP2_64);
++	EXPECT_FFA_ERROR(ret, FFA_NOT_SUPPORTED);
++
++	ret = ffa_features(FFA_CONSOLE_LOG_64);
++	EXPECT_EQ(ret.func, FFA_SUCCESS_32);
++}
++
+ /**
+  * Ensures that FFA_FEATURES returns not supported for a bogus FID or
+  * currently non-implemented interfaces.
+-- 
+2.55.0
+

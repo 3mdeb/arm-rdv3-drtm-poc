@@ -19,6 +19,7 @@ see [FIRME attestation with DRTM evidence](#firme-attestation-with-drtm-evidence
   - `patches/edk2-platforms/`: BSD-2-Clause-Patent (EDK2)
   - `patches/tf-a-tests/`: BSD-3-Clause (TF-A Tests)
   - `patches/tf-m/`: BSD-3-Clause (Trusted Firmware-M)
+  - `patches/hafnium/`: BSD-3-Clause (Hafnium)
   - `patches/build-scripts/`, `patches/container-scripts/`: the license of
     Arm's reference-design scripts
   - `kernel/drtm-patches/`: GPL-2.0-only (Linux kernel)
@@ -56,7 +57,7 @@ repo init -u https://github.com/3mdeb/infra-refdesign-manifests -m pinned-rdv3-d
 repo sync -c -j $(nproc) --fetch-submodules --force-sync --no-clone-bundle
 ```
 
-### 2. Patch tf-a, edk2-platforms, tf-a-tests, build-scripts, container-scripts, tf-m and trusted-services
+### 2. Patch tf-a, edk2-platforms, tf-a-tests, build-scripts, container-scripts, tf-m, trusted-services and hafnium
 
 ```sh
 drtm-poc/scripts/apply-patches.sh
@@ -303,6 +304,12 @@ SPMD logical partition (`NRD_BL31_IN_DRAM`, default with `NRD_TPM_SP=1`).
 The SPMC manifest gives the SP its memory and device regions, and takes the
 TPM regions out of its `ns-memory` ranges.
 
+### Hafnium patches
+
+| Patch | Content |
+| ----- | ------- |
+| 0001  | `FFA_FEATURES` reports the FF-A v1.2 interfaces with arguments or results in x8-x17 (`FFA_PARTITION_INFO_GET_REGS_64`, `FFA_MSG_SEND_DIRECT_REQ2/RESP2_64`) only to callers that negotiated v1.2. The TF-A SPMD returns only x0-x7 to a normal world below v1.2; Linux 6.12 (v1.1) used `FFA_PARTITION_INFO_GET_REGS` because it was reported and lost the TPM SP's UUID. Kernel patch 0024 avoids the same on the Linux side |
+
 ### Trusted Services patches
 
 | Patch | Content |
@@ -331,6 +338,7 @@ edk2-platforms    RD-INFRA-2025.07.03 + patches/edk2-platforms/    (5 patches)
 build-scripts     RD-INFRA-2025.07.03 + patches/build-scripts/     (5 patches)
 container-scripts RD-INFRA-2024.12.20 + patches/container-scripts/ (2 patches)
 tf-m              RD-INFRA-2025.07.03 + patches/tf-m/              (1 patch)
+hafnium           bd2fc0e099a19a8af300d36cb3d092b3919b3ca8 (RD-INFRA pin) + patches/hafnium/ (1 patch)
 ```
 
 tf-a is upstream TF-A (`git.trustedfirmware.org/TF-A/trusted-firmware-a`,
