@@ -696,8 +696,20 @@ SCRIPTS_ONLY=1 scripts/add-guest-tools.sh <debian.raw> # scripts only
 
 apt resolves `tpm2-tools`, `libtss2-tcti-device0t64` and `xxd` (for the OSFV
 tests) for arm64 against the dpkg status of the image in a `debian:trixie`
-container, so only the missing packages go to `/root/drtm-poc/debs`. In the guest:
-`dpkg -i /root/drtm-poc/debs/*.deb`.
+container, and downloads only the missing packages. The script then installs
+them into the image: `guest/install-debs.sh` (apt-get on the local `.deb`
+files) runs in a chroot of the root file system, which a privileged container
+loop-mounts. The arm64 maintainer scripts run through the host's
+`qemu-aarch64` binfmt handler (`qemu-user-static` or `qemu-user-binfmt`
+package; it must be registered with the `F` flag, which those packages do), or
+natively on an arm64 host. Nothing is left to do in the guest.
+
+Without that handler (or with `INSTALL_DEBS=0`), the packages are only copied
+to `/root/drtm-poc/debs`; install them in the guest with
+`/root/drtm-poc/install-debs.sh` (OSFV does so when tpm2-tools is missing).
+Not `dpkg -i`: `xxd` pulls the `vim` security update, whose upgrade order
+plain dpkg gets wrong (`vim` stays unconfigured). `add-guest-tools.sh` and
+`install-debs.sh` both repair an image left in that state.
 
 Files go to the guest by pasting the output of
 `verify-drtm-evidence.py paste <file>...` (`base64 -d` here-documents) into

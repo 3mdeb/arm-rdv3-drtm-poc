@@ -6,25 +6,53 @@
 #   2. in a debian:trixie container, let apt resolve tpm2-tools (and the
 #      device TCTI) for arm64 against that status and download only the
 #      missing packages
-#   3. write the packages to /root/drtm-poc/debs and the guest scripts
-#      (guest/*.sh) to /root/drtm-poc in the image (debugfs -w)
+#   3. write the guest scripts (guest/*.sh) to /root/drtm-poc in the image
+#      (debugfs -w)
+#   4. install the packages with guest/install-debs.sh (apt-get, no network)
+#      in a chroot of the image root file system, from a privileged
+#      container (loop mount). The arm64 maintainer
+#      scripts run through the qemu-aarch64 binfmt handler of the host (with
+#      the F flag, as qemu-user-static / qemu-user-binfmt register it), or
+#      natively on an arm64 host. Services are not started (policy-rc.d).
+#      Without arm64 support, or with INSTALL_DEBS=0, the packages go to
+#      /root/drtm-poc/debs instead; in the guest:
+#        /root/drtm-poc/install-debs.sh
 #
-# In the guest:  dpkg -i /root/drtm-poc/debs/*.deb
-#
-# No root needed. The FVP must not be running.
+# No root needed (docker is). The FVP must not be running.
 #
 # Usage: add-guest-tools.sh <image.raw>
 # Env:
 #   PACKAGES="..."   packages to add (default: tpm2-tools libtss2-tcti-device0t64
 #                    xxd, which OSFV's FIRME attestation tests use)
 #   SCRIPTS_ONLY=1   only update the guest scripts
+#   INSTALL_DEBS=auto|1|0  install the packages into the image (default auto:
+#                    when the host can run arm64 binaries)
 set -euo pipefail
 
 IMG=$(realpath "$1")
 POC=$(cd "$(dirname "$0")/.." && pwd)
 PACKAGES=${PACKAGES:-tpm2-tools libtss2-tcti-device0t64 xxd}
 SCRIPTS_ONLY=${SCRIPTS_ONLY:-0}
+INSTALL_DEBS=${INSTALL_DEBS:-auto}
 export PATH=$PATH:/sbin:/usr/sbin
+
+# Whether the host runs arm64 binaries inside a chroot: natively, or through
+# a qemu binfmt handler opened at registration (F flag), so that the
+# interpreter need not exist in the chroot
+host_runs_arm64() {
+	local h=/proc/sys/fs/binfmt_misc/qemu-aarch64
+	[ "$(uname -m)" = aarch64 ] && return 0
+	[ -r "$h" ] && grep -qx enabled "$h" && grep -q '^flags:.*F' "$h"
+}
+if [ "$INSTALL_DEBS" = auto ]; then
+	if host_runs_arm64; then
+		INSTALL_DEBS=1
+	else
+		INSTALL_DEBS=0
+		echo "== The host cannot run arm64 binaries (no qemu-aarch64 binfmt" \
+		     "handler with the F flag): the packages are only copied to the image"
+	fi
+fi
 
 tools="debugfs sfdisk python3 e2fsck"
 [ "$SCRIPTS_ONLY" = 1 ] || tools="$tools docker"
@@ -54,15 +82,22 @@ if [ "$SCRIPTS_ONLY" != 1 ]; then
 	# and downloads what is missing into /out
 	docker run --rm -v "$WORK:/w" -e PACKAGES="$PACKAGES" \
 		-e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" debian:trixie sh -euc '
+		# Also on failure, so that the host can remove the work directory
+		trap "chown -R \$HOST_UID:\$HOST_GID /w" EXIT
 		mkdir -p /w/apt/lists/partial /w/apt/archives/partial
 		APT="-o APT::Architecture=arm64 -o APT::Architectures=arm64
 		     -o Dir::State::status=/w/status -o Dir::State::Lists=/w/apt/lists
 		     -o Dir::Cache::Archives=/w/apt/archives
 		     -o APT::Install-Recommends=false -o Debug::NoLocking=true"
 		apt-get $APT -qq update
-		apt-get $APT -y --download-only install $PACKAGES
-		cp /w/apt/archives/*.deb /w/debs/ 2>/dev/null || true
-		chown -R "$HOST_UID:$HOST_GID" /w'
+		# First what completes an earlier dpkg -i in the guest that left
+		# packages unconfigured (apt only repairs with no packages named), then
+		# the packages, with the repair named so that apt accepts the status
+		apt-get $APT -y --download-only --fix-broken install
+		FIX=$(for d in /w/apt/archives/*.deb; do
+			[ ! -e "$d" ] || dpkg-deb -f "$d" Package; done)
+		apt-get $APT -y --download-only install $PACKAGES $FIX
+		cp /w/apt/archives/*.deb /w/debs/ 2>/dev/null || true'
 	n=$(find "$WORK/debs" -name '*.deb' | wc -l)
 	echo "== $n package(s) to add"
 	ls "$WORK/debs"
@@ -90,7 +125,7 @@ CMDS=$WORK/inject.debugfs
 	for g in "$POC"/guest/*.sh; do
 		add "$g" "/root/drtm-poc/$(basename "$g")" 755
 	done
-	if [ "$SCRIPTS_ONLY" != 1 ]; then
+	if [ "$SCRIPTS_ONLY" != 1 ] && [ "$INSTALL_DEBS" != 1 ]; then
 		add_dir /root/drtm-poc/debs
 		for d in "$WORK"/debs/*.deb; do
 			[ -e "$d" ] || continue
@@ -103,9 +138,53 @@ debugfs -w -f "$CMDS" "$ROOTFS" >/dev/null 2>"$WORK/inject.log" ||
 	{ cat "$WORK/inject.log"; exit 1; }
 grep -v 'File not found by ext2_lookup\|while trying to resolve filename\|^debugfs ' \
 	"$WORK/inject.log" || true
+
+if [ "$SCRIPTS_ONLY" != 1 ] && [ "$INSTALL_DEBS" = 1 ] &&
+   [ -n "$(find "$WORK/debs" -name '*.deb')" ]; then
+	echo "== Installing the packages into the image (apt-get in a chroot)"
+	# Packages copied by an earlier run, for an install in the guest, go
+	docker run --rm --privileged -v "$IMG:/img" -v "$WORK/debs:/debs:ro" \
+		-e OFF="$ROOTFS_OFFSET" -e SIZE="$ROOTFS_SIZE" debian:trixie sh -euc '
+		# /dev of the container only has the loop devices that existed when
+		# it started: add the nodes losetup may pick
+		for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+			[ -e /dev/loop$i ] || mknod /dev/loop$i b 7 $i
+		done
+		L=$(losetup -f --show -o $OFF --sizelimit $SIZE /img)
+		R=/mnt/root
+		mkdir $R
+		cleanup() {
+			if mountpoint -q $R; then
+				rm -rf $R/tmp/drtm-poc-debs
+				[ ! -e /mnt/policy-rc.d.ours ] || rm -f $R/usr/sbin/policy-rc.d
+				! mountpoint -q $R/proc || umount $R/proc
+				umount $R
+			fi
+			losetup -d $L
+		}
+		trap cleanup EXIT
+		mount -t ext4 $L $R
+		mount -t proc proc $R/proc
+		# No service starts in the chroot
+		if [ ! -e $R/usr/sbin/policy-rc.d ]; then
+			printf "#!/bin/sh\nexit 101\n" > $R/usr/sbin/policy-rc.d
+			chmod 755 $R/usr/sbin/policy-rc.d
+			touch /mnt/policy-rc.d.ours
+		fi
+		mkdir $R/tmp/drtm-poc-debs
+		cp /debs/*.deb $R/tmp/drtm-poc-debs/
+		# The guest script, written to the image above
+		chroot $R env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 \
+			/root/drtm-poc/install-debs.sh /tmp/drtm-poc-debs
+		rm -rf $R/root/drtm-poc/debs'
+fi
 rootfs_check
 dfs "ls -l /root/drtm-poc"
-[ "$SCRIPTS_ONLY" = 1 ] || dfs "ls -l /root/drtm-poc/debs"
-
-echo
-echo "Done. In the guest: dpkg -i /root/drtm-poc/debs/*.deb"
+if [ "$SCRIPTS_ONLY" = 1 ]; then
+	echo; echo "Done."
+elif [ "$INSTALL_DEBS" = 1 ]; then
+	echo; echo "Done. The packages are installed in the image."
+else
+	dfs "ls -l /root/drtm-poc/debs"
+	echo; echo "Done. In the guest: /root/drtm-poc/install-debs.sh"
+fi
