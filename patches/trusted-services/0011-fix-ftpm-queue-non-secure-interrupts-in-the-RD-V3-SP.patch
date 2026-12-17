@@ -1,0 +1,44 @@
+From 0872dc9339625a2a7f0dd4895ab549a356d1a43e Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Thu, 17 Dec 2026 13:48:52 +0100
+Subject: [PATCH] fix(ftpm): queue non-secure interrupts in the RD-V3 SP
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+With signaled non-secure interrupts, a timer interrupt during a TPM
+command preempts the SP and the normal world receives FFA_INTERRUPT.
+The SP stays preempted until it is resumed with FFA_RUN, so the TPM
+command never completes and later direct requests, including the EL3
+DRTM ones, fail with FFA_BUSY.
+
+TPM commands are short and must run to completion, so queue the
+non-secure interrupts until the SP responds.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ deployments/ftpm/config/rdv3-sp/rdv3_ftpm.dts.in | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/deployments/ftpm/config/rdv3-sp/rdv3_ftpm.dts.in b/deployments/ftpm/config/rdv3-sp/rdv3_ftpm.dts.in
+index 82b6aa71..92d4f215 100644
+--- a/deployments/ftpm/config/rdv3-sp/rdv3_ftpm.dts.in
++++ b/deployments/ftpm/config/rdv3-sp/rdv3_ftpm.dts.in
+@@ -21,7 +21,13 @@
+ 	xlat-granule = <0>; /* 4KiB */
+ 	boot-order = <@EXPORT_SP_BOOT_ORDER@>;
+ 	messaging-method = <3>; /* Direct messaging only */
+-	ns-interrupts-action = <2>; /* Non-secure interrupts are signaled */
++	/*
++	 * Queue non-secure interrupts while a TPM command runs. When they are
++	 * signaled, a timer tick preempts the SP, the caller gets FFA_INTERRUPT
++	 * and every later request (EL3 DRTM included) is refused as busy until
++	 * someone resumes the SP with FFA_RUN.
++	 */
++	ns-interrupts-action = <0>;
+ 	gp-register-num = <0>; /* Boot information address in X0 */
+ 
+ 	/* The SP reads its device regions from this manifest */
+-- 
+2.55.0
+
