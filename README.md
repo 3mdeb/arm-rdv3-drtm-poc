@@ -962,7 +962,9 @@ one go, without root (the image is edited with `debugfs -w`):
    `linux-headers` package;
 7. writes the kernel and the guest scripts to `/root/drtm-poc` in the image.
    `INSTALL=default` also replaces `/boot/vmlinuz-<krel>` and keeps the Debian
-   kernel as `/boot/vmlinuz-<krel>.debian`;
+   kernel as `/boot/vmlinuz-<krel>.debian`. Unset, `INSTALL` stays `default`
+   for an image where an earlier run did so, so that a rebuild (e.g. after new
+   `kernel/drtm-patches`) also replaces the kernel the image boots;
 8. preseeds the first boot (`scripts/configure-image.sh`). The nocloud image
    has a locked root account, and on its first boot systemd-firstboot prompts
    for the keymap, timezone and root password. The script sets the root

@@ -32,7 +32,10 @@
 #                      FF-A driver)
 #   OUT_SUFFIX=<s>     kernel image suffix (default .drtm)
 #   INSTALL=poc|default
-#       poc     (default) copy the kernel and guest scripts to /root/drtm-poc;
+#       (unset) default if an earlier run installed the rebuilt kernel as
+#               the default one (/boot/vmlinuz-<krel>.debian exists), so
+#               that a rebuild replaces it; poc otherwise
+#       poc     copy the kernel and guest scripts to /root/drtm-poc;
 #               in the guest run
 #               /root/drtm-poc/install-rebuilt-kernel.sh \
 #                   /root/drtm-poc/vmlinuz-<krel><suffix> drtm
@@ -55,10 +58,10 @@ IMAGE_VERSION=${IMAGE_VERSION:-20260914-2601}
 PATCHES=${PATCHES-$POC/kernel/drtm-patches}
 EXTRA_CONFIG=${EXTRA_CONFIG-ARM64_DRTM=y EFI_STUB_DRTM_DEFAULT_OFF=n EFI_STUB_DRTM_DEFAULT_AUTO=y ARM_FIRME_ATTEST=y ARM_FFA_TRANSPORT=y TCG_ARM_CRB_FFA=y}
 OUT_SUFFIX=${OUT_SUFFIX-.drtm}
-INSTALL=${INSTALL:-poc}
+INSTALL=${INSTALL:-}
 KDIR=$WORK/debian-kernel
 
-case "$INSTALL" in poc|default) ;; *) echo "INSTALL must be poc or default" >&2; exit 1 ;; esac
+case "$INSTALL" in ''|poc|default) ;; *) echo "INSTALL must be poc or default" >&2; exit 1 ;; esac
 for t in curl python3 sfdisk debugfs xz openssl docker; do
 	command -v "$t" >/dev/null || PATH=$PATH:/sbin:/usr/sbin command -v "$t" >/dev/null ||
 		{ echo "missing tool: $t" >&2; exit 1; }
@@ -139,7 +142,16 @@ DEB_VER=$(dfs "cat /var/lib/dpkg/status" | awk -v p="linux-image-$KREL" \
 [ -n "$DEB_VER" ] || { echo "linux-image-$KREL not found in dpkg status" >&2; exit 1; }
 echo "kernel release $KREL, Debian source linux $DEB_VER"
 dfs "dump /boot/config-$KREL $KDIR/config-$KREL.debian"
-dfs "dump /boot/vmlinuz-$KREL $KDIR/vmlinuz-$KREL.debian"
+# After an INSTALL=default run, /boot/vmlinuz-$KREL is the rebuilt kernel and
+# the Debian one is kept next to it
+if dfs "stat /boot/vmlinuz-$KREL.debian" | grep -q '^Inode:'; then
+	dfs "dump /boot/vmlinuz-$KREL.debian $KDIR/vmlinuz-$KREL.debian"
+	INSTALL=${INSTALL:-default}
+else
+	dfs "dump /boot/vmlinuz-$KREL $KDIR/vmlinuz-$KREL.debian"
+fi
+INSTALL=${INSTALL:-poc}
+echo "install mode: $INSTALL"
 [ -s "$KDIR/config-$KREL.debian" ] && [ -s "$KDIR/vmlinuz-$KREL.debian" ]
 # The Debian arm64 vmlinuz is a plain (uncompressed) Image
 [ "$(dd if="$KDIR/vmlinuz-$KREL.debian" bs=1 skip=56 count=4 status=none)" = $'ARM\x64' ] ||
