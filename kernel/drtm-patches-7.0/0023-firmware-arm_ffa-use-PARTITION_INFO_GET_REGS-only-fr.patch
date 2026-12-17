@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Thu, 17 Dec 2026 15:58:41 +0100
+Subject: [PATCH 23/23] firmware: arm_ffa: use PARTITION_INFO_GET_REGS only
+ from v1.2
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The 6.12 driver negotiates FF-A v1.1 but uses FFA_PARTITION_INFO_GET_REGS
+(FF-A v1.2) whenever FFA_FEATURES reports it. Hafnium reports the v1.2
+interfaces to a v1.1 caller too, and returns the partition descriptors in
+x3-x17, but the TF-A SPMD passes x8-x17 to the normal world only when it
+negotiated v1.2 or later. The descriptors are cut after x7: on RD-V3 the
+second partition, the TPM SP, gets half a UUID, tpm_crb_ffa never probes
+and tpm_crb stays deferred ("deferred probe pending"), so there is no
+/dev/tpmrm0.
+
+Use FFA_PARTITION_INFO_GET_REGS only with a negotiated v1.2 or later and
+FFA_PARTITION_INFO_GET through the RX buffer otherwise.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ drivers/firmware/arm_ffa/driver.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/firmware/arm_ffa/driver.c b/drivers/firmware/arm_ffa/driver.c
+index 80b3dcd92..b406ebcdd 100644
+--- a/drivers/firmware/arm_ffa/driver.c
++++ b/drivers/firmware/arm_ffa/driver.c
+@@ -421,7 +421,15 @@ ffa_partition_probe(const uuid_t *uuid, struct ffa_partition_info **buffer)
+ 	bool reg_mode = false;
+ 	struct ffa_partition_info *pbuf;
+ 
+-	if (!ffa_features(FFA_PARTITION_INFO_GET_REGS, 0, NULL, NULL))
++	/*
++	 * FFA_PARTITION_INFO_GET_REGS is an FF-A v1.2 interface. An SPMC may
++	 * report it in FFA_FEATURES to a v1.1 caller (Hafnium does), but the
++	 * SPMD then returns only x0-x7 to a v1.1 normal world, which cuts the
++	 * descriptors in x8-x17: the second partition gets half a UUID and
++	 * no driver matches it. Use it only with a negotiated v1.2 or later.
++	 */
++	if (drv_info->version > FFA_VERSION_1_1 &&
++	    !ffa_features(FFA_PARTITION_INFO_GET_REGS, 0, NULL, NULL))
+ 		reg_mode = true;
+ 
+ 	export_uuid((u8 *)uuid0_4, uuid);

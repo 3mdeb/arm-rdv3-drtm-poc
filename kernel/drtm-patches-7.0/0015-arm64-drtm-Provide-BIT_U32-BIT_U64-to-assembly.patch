@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: port <port@local>
+Date: Thu, 17 Dec 2026 15:57:24 +0100
+Subject: [PATCH 15/23] arm64: drtm: Provide BIT_U32/BIT_U64 to assembly
+
+<linux/bits.h> defines BIT_U32() and BIT_U64() for C only, and head.S
+includes <asm/drtm.h>.
+---
+ arch/arm64/include/asm/drtm.h | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/arch/arm64/include/asm/drtm.h b/arch/arm64/include/asm/drtm.h
+index 9c483e48a..179cf1891 100644
+--- a/arch/arm64/include/asm/drtm.h
++++ b/arch/arm64/include/asm/drtm.h
+@@ -9,6 +9,17 @@
+ #include <linux/arm-smccc.h>
+ #include <linux/bits.h>
+ 
++/* BIT_U32()/BIT_U64() of <linux/bits.h> are for C only; head.S needs them too */
++#ifndef BIT_U32
++#ifndef __ASSEMBLY__
++#define BIT_U32(nr)	((unsigned int)BIT(nr))
++#define BIT_U64(nr)	((unsigned long long)BIT_ULL(nr))
++#else
++#define BIT_U32(nr)	BIT(nr)
++#define BIT_U64(nr)	BIT_ULL(nr)
++#endif
++#endif
++
+ /*
+  * v1.4B section 3.1 "Introduction to interface functions and data
+  * structures". Function IDs are 0x110 - 0x12F, called with SMC64.

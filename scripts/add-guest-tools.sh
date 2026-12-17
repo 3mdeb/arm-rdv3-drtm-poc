@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Add tpm2-tools and the current PoC guest scripts to a Debian raw disk image
-# offline, for the FVP guest that has no network.
+# Add tpm2-tools and the current PoC guest scripts to a Debian or Ubuntu raw
+# disk image offline, for the FVP guest that has no network.
 #
-#   1. read the dpkg status of the image (debugfs)
-#   2. in a debian:trixie container, let apt resolve tpm2-tools (and the
-#      device TCTI) for arm64 against that status and download only the
-#      missing packages
+#   1. read the dpkg status and the release of the image (debugfs)
+#   2. in a container of that release (debian:<codename>, ubuntu:<version>),
+#      let apt resolve tpm2-tools (and the device TCTI) for arm64 against
+#      that status and download only the missing packages (Ubuntu: from
+#      ports.ubuntu.com, main and universe, with -updates and -security)
 #   3. write the guest scripts (guest/*.sh) to /root/drtm-poc in the image
 #      (debugfs -w)
 #   4. install the packages with guest/install-debs.sh (apt-get, no network)
@@ -72,8 +73,25 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/debs"
 
+# The release of the image; /etc/os-release is a symlink, which debugfs does
+# not follow
+dfs "cat /usr/lib/os-release" > "$WORK/os-release"
+[ -s "$WORK/os-release" ] || dfs "cat /etc/os-release" > "$WORK/os-release"
+osr() { sed -n "s/^$1=//p" "$WORK/os-release" | tr -d '"'; }
+OS_ID=$(osr ID)
+case "$OS_ID" in
+debian)	CTR=debian:$(osr VERSION_CODENAME) ;;
+ubuntu)	CTR=ubuntu:$(osr VERSION_ID)
+	# The arm64 packages are on the ports mirror
+	CODENAME=$(osr VERSION_CODENAME)
+	for s in "$CODENAME" "$CODENAME-updates" "$CODENAME-security"; do
+		echo "deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports $s main universe"
+	done > "$WORK/sources.list" ;;
+*)	echo "unsupported distribution in $IMG: ${OS_ID:-none}" >&2; exit 1 ;;
+esac
+
 if [ "$SCRIPTS_ONLY" != 1 ]; then
-	echo "== Packages for the image: $PACKAGES"
+	echo "== Packages for the image ($CTR): $PACKAGES"
 	dfs "cat /var/lib/dpkg/status" > "$WORK/status"
 	grep -q '^Package: ' "$WORK/status" ||
 		{ echo "no dpkg status in $IMG" >&2; exit 1; }
@@ -81,7 +99,7 @@ if [ "$SCRIPTS_ONLY" != 1 ]; then
 	# apt resolves against the dpkg status of the image, for arm64 only,
 	# and downloads what is missing into /out
 	docker run --rm -v "$WORK:/w" -e PACKAGES="$PACKAGES" \
-		-e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" debian:trixie sh -euc '
+		-e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" "$CTR" sh -euc '
 		# Also on failure, so that the host can remove the work directory
 		trap "chown -R \$HOST_UID:\$HOST_GID /w" EXIT
 		mkdir -p /w/apt/lists/partial /w/apt/archives/partial
@@ -89,6 +107,10 @@ if [ "$SCRIPTS_ONLY" != 1 ]; then
 		     -o Dir::State::status=/w/status -o Dir::State::Lists=/w/apt/lists
 		     -o Dir::Cache::Archives=/w/apt/archives
 		     -o APT::Install-Recommends=false -o Debug::NoLocking=true"
+		if [ -f /w/sources.list ]; then
+			APT="$APT -o Dir::Etc::SourceList=/w/sources.list
+			     -o Dir::Etc::SourceParts=/nonexistent"
+		fi
 		apt-get $APT -qq update
 		# First what completes an earlier dpkg -i in the guest that left
 		# packages unconfigured (apt only repairs with no packages named), then
@@ -144,7 +166,7 @@ if [ "$SCRIPTS_ONLY" != 1 ] && [ "$INSTALL_DEBS" = 1 ] &&
 	echo "== Installing the packages into the image (apt-get in a chroot)"
 	# Packages copied by an earlier run, for an install in the guest, go
 	docker run --rm --privileged -v "$IMG:/img" -v "$WORK/debs:/debs:ro" \
-		-e OFF="$ROOTFS_OFFSET" -e SIZE="$ROOTFS_SIZE" debian:trixie sh -euc '
+		-e OFF="$ROOTFS_OFFSET" -e SIZE="$ROOTFS_SIZE" "$CTR" sh -euc '
 		# /dev of the container only has the loop devices that existed when
 		# it started: add the nodes losetup may pick
 		for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do

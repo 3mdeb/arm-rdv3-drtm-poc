@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: port <port@local>
+Date: Thu, 17 Dec 2026 15:57:25 +0100
+Subject: [PATCH 19/23] vmlinux.lds.h: Use 'sym = .;' in EFI_IMAGE_INFO for
+ binutils 2.44
+
+---
+ include/asm-generic/vmlinux.lds.h | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/include/asm-generic/vmlinux.lds.h b/include/asm-generic/vmlinux.lds.h
+index d9d8de292..b7ee1192c 100644
+--- a/include/asm-generic/vmlinux.lds.h
++++ b/include/asm-generic/vmlinux.lds.h
+@@ -108,14 +108,14 @@
+ 
+ #define EFI_IMAGE_INFO(contents)                                               \
+ 	. = ALIGN(8);                                                          \
+-	__efi_image_info =.;                                                   \
++	__efi_image_info = .;                                                  \
+ 	contents;                                                              \
+-	__efi_image_info_end =.;                                               \
++	__efi_image_info_end = .;                                              \
+ 	ASSERT(__efi_image_info_end - __efi_image_info == EFI_IMAGE_INFO_SIZE, \
+ 	       "invalid EFI image-info size");                                 \
+ 	_efi_image_info_offset_value = ABSOLUTE(__efi_image_info - _text);     \
+ 	. = ALIGN(8);                                                          \
+-	__efi_image_info_offset =.;                                            \
++	__efi_image_info_offset = .;                                           \
+ 	QUAD(_efi_image_info_offset_value);
+ #else
+ #define EFI_IMAGE_INFO(contents)

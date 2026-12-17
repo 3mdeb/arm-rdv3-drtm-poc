@@ -1,19 +1,22 @@
 #!/bin/bash
-# Run as root inside the Debian 13 guest. Installs a kernel image rebuilt from
-# the Debian 6.12.107-1 source (same config, same symbol CRCs) next to the
-# Debian one and makes it the default for the next boot only (grub-reboot),
-# so a plain reboot afterwards falls back to the Debian kernel.
+# Run as root inside the guest (Ubuntu 26.04 or Debian 13). Installs a kernel
+# image rebuilt from the distribution's kernel source (same config, same
+# symbol CRCs) next to the distribution's one and makes it the default for
+# the next boot only (grub-reboot), so a plain reboot afterwards falls back
+# to the distribution kernel.
 #
 # The rebuilt kernel reports the same release (uname -r), so it uses the
-# installed modules in /lib/modules/6.12.107+deb13-arm64 and the existing
-# initrd.
+# installed modules in /lib/modules/<release> and the existing initrd.
 #
 # Usage: install-rebuilt-kernel.sh [image] [suffix]
+#   image: default /root/drtm-poc/vmlinuz-<release of the running kernel>.drtm
+# Env:
+#   KREL=<release>  the kernel release of the image (default: uname -r)
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-KREL=6.12.107+deb13-arm64
-IMAGE=${1:-$HERE/vmlinuz-$KREL}
+KREL=${KREL:-$(uname -r)}
+IMAGE=${1:-$HERE/vmlinuz-$KREL.drtm}
 SUFFIX=${2:-rebuilt}
 NAME=$KREL.$SUFFIX
 

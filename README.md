@@ -16,13 +16,13 @@ see [FIRME attestation with DRTM evidence](#firme-attestation-with-drtm-evidence
   are under BSD-3-Clause; see `LICENSE`.
 - Each patch keeps the license of the project it modifies:
   - `patches/tf-a/`: BSD-3-Clause (Trusted Firmware-A)
-  - `patches/edk2-platforms/`: BSD-2-Clause-Patent (EDK2)
+  - `patches/edk2/`, `patches/edk2-platforms/`: BSD-2-Clause-Patent (EDK2)
   - `patches/tf-a-tests/`: BSD-3-Clause (TF-A Tests)
   - `patches/tf-m/`: BSD-3-Clause (Trusted Firmware-M)
   - `patches/hafnium/`: BSD-3-Clause (Hafnium)
   - `patches/build-scripts/`, `patches/container-scripts/`: the license of
     Arm's reference-design scripts
-  - `kernel/drtm-patches/`: GPL-2.0-only (Linux kernel)
+  - `kernel/drtm-patches/`, `kernel/drtm-patches-7.0/`: GPL-2.0-only (Linux kernel)
 - The kernel configuration and Debian certificates under `kernel/` come
   from Debian and keep their original terms.
 - `patches/trusted-services/`: BSD-3-Clause (Trusted Services). The TPM SP
@@ -57,7 +57,7 @@ repo init -u https://github.com/3mdeb/infra-refdesign-manifests -m pinned-rdv3-d
 repo sync -c -j $(nproc) --fetch-submodules --force-sync --no-clone-bundle
 ```
 
-### 2. Patch tf-a, edk2-platforms, tf-a-tests, build-scripts, container-scripts, tf-m, trusted-services and hafnium
+### 2. Patch tf-a, edk2, edk2-platforms, tf-a-tests, build-scripts, container-scripts, tf-m, trusted-services and hafnium
 
 ```sh
 drtm-poc/scripts/apply-patches.sh
@@ -91,6 +91,14 @@ certificate signed by the test CA in `keys/` (`PLAT_FTPM_EK_CA_DIR=` empty
 disables it, or points to another CA directory with `ek-ca.key` and
 `ek-ca.crt`).
 
+UEFI negotiates FF-A v1.2 with the SPMC (`PLAT_FFA_VERSION`, default
+`0x00010002`). Hafnium fixes the FF-A version of the normal world at its
+first FF-A call, so the OS must ask for the same version: Linux 6.15 and
+later (the Ubuntu 26.04 image, Linux 7.0) ask for v1.2, Linux 6.12 (the
+Debian 13 image) for v1.1. For Debian build with
+`PLAT_FFA_VERSION=0x00010001`; with a mismatch the kernel's FF-A driver
+fails to probe (`FFA_VERSION` refused) and there is no TPM.
+
 The Trusted Services build fetches Mbed TLS, ms-tpm-20-ref and its other
 dependencies with git at configure time (network access), and needs
 `pyelftools` (the container-scripts patch installs it). After a change of
@@ -98,21 +106,27 @@ dependencies with git at configure time (network access), and needs
 directory, also the fetched sources), so that ms-tpm-20-ref is fetched and
 patched again.
 
-### 5. Build the Debian image with the DRTM kernel
+### 5. Build the Ubuntu image with the DRTM kernel
 
 On a Linux host with docker, in a work directory on a local file system (not
 a virtiofs/9p share):
 
 ```sh
-drtm-poc/scripts/build-drtm-debian-image.sh drtm-image
+drtm-poc/scripts/build-drtm-ubuntu-image.sh drtm-image-ubuntu
+drtm-poc/scripts/add-guest-tools.sh drtm-image-ubuntu/ubuntu-26.04-server-cloudimg-arm64.raw
 ```
 
-This downloads the Debian 13 nocloud arm64 image and rebuilds its kernel from
-the Debian sources with the DRTM patches. It then copies the kernel and the
-guest scripts to `/root/drtm-poc` in the image. The script also sets the root
-password to `debian` to skip the initial system configuration.
+The first script downloads the Ubuntu 26.04 server cloud arm64 image
+(`release-20261212`, Linux `7.0.0-48-generic`), converts it to a raw image
+of 8 GiB and rebuilds its kernel from the Ubuntu sources with the DRTM
+patches (`kernel/drtm-patches-7.0`). The image boots the rebuilt kernel by
+default; the root password is `ubuntu`, cloud-init is disabled. The second
+adds tpm2-tools offline. A downloaded image can be given with
+`IMAGE=<file.img>`. See [Ubuntu 26.04 image with the DRTM
+kernel](#ubuntu-2604-image-with-the-drtm-kernel).
 
-See also [One-shot: Debian image with the DRTM
+The Debian 13 image (Linux 6.12, firmware with `PLAT_FFA_VERSION=0x00010001`)
+is still supported, see [One-shot: Debian image with the DRTM
 kernel](#one-shot-debian-image-with-the-drtm-kernel).
 
 ### 6. Boot on the FVP
@@ -120,29 +134,24 @@ kernel](#one-shot-debian-image-with-the-drtm-kernel).
 ```sh
 cd model-scripts/rdinfra
 export MODEL=/path/to/FVP_RD_V3/models/Linux64_GCC-9.3/FVP_RD_V3
-./distro.sh -p rdv3 -d ../../drtm-image/debian-13-nocloud-arm64-20260914-2601.raw
+./distro.sh -p rdv3 -d ../../drtm-image-ubuntu/ubuntu-26.04-server-cloudimg-arm64.raw
 ```
 
-The Debian console is on telnet (telnet port may change per model invocation
+The OS console is on telnet (telnet port may change per model invocation
 if not using headless mode `-j` in `distro.sh` command, check model log to
 determine the port). The EDK2 firmware and OS console is on
 `terminal_ns_uart0` and TF-A firmware debug log is on `terminal_sec_uart`.
 
-Log in as `root` with the `debian` password. Install the DRTM kernel for the
-next boot only, then reboot:
+Log in as `root` with the `ubuntu` password. The DRTM kernel boots by default
+(`/boot/vmlinuz-7.0.0-48-generic`; Ubuntu's is
+`/boot/vmlinuz-7.0.0-48-generic.ubuntu`).
 
-```sh
-/root/drtm-poc/install-rebuilt-kernel.sh /root/drtm-poc/vmlinuz-6.12.107+deb13-arm64.drtm drtm
-reboot -f
-```
-
-The model may not restart. If it does not, simply run the `distro.sh` command
-again and connect to telnet:
+To restart, stop the model and run the `distro.sh` command again:
 
 ```sh
 # kill existing model process
 kill `pgrep FVP_RD_V3`
-./distro.sh -p rdv3 -d ../../drtm-image/debian-13-nocloud-arm64-20260914-2601.raw
+./distro.sh -p rdv3 -d ../../drtm-image-ubuntu/ubuntu-26.04-server-cloudimg-arm64.raw
 ```
 
 Expected results:
@@ -167,12 +176,12 @@ DRTM PCRs that the token binds, the DRTM event log and a restart of the model.
 in OSFV describes the verifier's contract, the tests (FAT001-FAT003) and the
 variables.
 
-1. Build an image that boots the DRTM kernel by default and has tpm2-tools,
-   with the model stopped:
+1. Build the image of step 5 (it boots the DRTM kernel by default and has
+   tpm2-tools), with the model stopped:
 
    ```sh
-   INSTALL=default drtm-poc/scripts/build-drtm-debian-image.sh drtm-image
-   drtm-poc/scripts/add-guest-tools.sh drtm-image/debian-13-nocloud-arm64-20260914-2601.raw
+   drtm-poc/scripts/build-drtm-ubuntu-image.sh drtm-image-ubuntu
+   drtm-poc/scripts/add-guest-tools.sh drtm-image-ubuntu/ubuntu-26.04-server-cloudimg-arm64.raw
    ```
 
 2. Set up OSFV (Python virtualenv); the next steps run in its directory:
@@ -208,7 +217,7 @@ variables.
    ```sh
    export MODEL=/path/to/FVP_RD_V3/models/Linux64_GCC-9.3/FVP_RD_V3
    export RDV3_MODEL_SCRIPTS=$PWD/../model-scripts/rdinfra
-   export RDV3_DISK_IMAGE=$PWD/../drtm-image/debian-13-nocloud-arm64-20260914-2601.raw
+   export RDV3_DISK_IMAGE=$PWD/../drtm-image-ubuntu/ubuntu-26.04-server-cloudimg-arm64.raw
    scripts/rdv3-fvp.sh start
    FIRME_ATTESTATION_IAK=$PWD/iak.pem CONFIG=arm-rdv3-fvp-drtm \
        RTE_IP=127.0.0.1 SNIPEIT_NO=1 scripts/run.sh firme-attestation
@@ -304,6 +313,17 @@ SPMD logical partition (`NRD_BL31_IN_DRAM`, default with `NRD_TPM_SP=1`).
 The SPMC manifest gives the SP its memory and device regions, and takes the
 TPM regions out of its `ns-memory` ranges.
 
+### EDK2 FF-A version (edk2 0001, edk2-platforms 0006, build-scripts 0006)
+
+`gArmTokenSpaceGuid.PcdFfaVersion` (default `0x00010002`, v1.2) is the FF-A
+version the normal world firmware negotiates: MmCommunicationDxe (StMM)
+asked for v1.1, the TPM SP library for v1.1 too. Hafnium, an SPMC before
+FF-A v1.3, fixes the version of the normal world at its first FF-A call
+other than `FFA_VERSION`, so UEFI decides the version the OS gets; an OS
+asking for another one gets `NOT_SUPPORTED`. Linux 6.15 and later ask for
+v1.2. `EDK2_FFA_VERSION` sets the PCD, the build option
+`PLAT_FFA_VERSION=0x00010001` builds UEFI for Linux 6.12 (Debian 13).
+
 ### Hafnium patches
 
 | Patch | Content |
@@ -334,8 +354,9 @@ trusted-services  upstream c9865ee36a2f0e4a48f01cee731a36b2bf8c2216 + patches/tr
 tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (35 patches)
 rmm               upstream 2daea41fca407d18a9e56e8e64482c1912972504 (no patches)
 tf-a-tests        upstream 272b8ce49111b6e7ac730faff726d2d057db4617 + patches/tf-a-tests/ (3 patches)
-edk2-platforms    RD-INFRA-2025.07.03 + patches/edk2-platforms/    (5 patches)
-build-scripts     RD-INFRA-2025.07.03 + patches/build-scripts/     (5 patches)
+edk2              RD-INFRA-2024.12.20 + patches/edk2/              (1 patch)
+edk2-platforms    RD-INFRA-2025.07.03 + patches/edk2-platforms/    (6 patches)
+build-scripts     RD-INFRA-2025.07.03 + patches/build-scripts/     (6 patches)
 container-scripts RD-INFRA-2024.12.20 + patches/container-scripts/ (2 patches)
 tf-m              RD-INFRA-2025.07.03 + patches/tf-m/              (1 patch)
 hafnium           bd2fc0e099a19a8af300d36cb3d092b3919b3ca8 (RD-INFRA pin) + patches/hafnium/ (1 patch)
@@ -704,8 +725,8 @@ bridge). Add tpm2-tools and the current guest scripts to the image offline,
 with the FVP stopped (needs docker and debugfs, no root):
 
 ```sh
-scripts/add-guest-tools.sh <debian.raw>                # tpm2-tools + deps, scripts
-SCRIPTS_ONLY=1 scripts/add-guest-tools.sh <debian.raw> # scripts only
+scripts/add-guest-tools.sh <image.raw>                 # tpm2-tools + deps, scripts
+SCRIPTS_ONLY=1 scripts/add-guest-tools.sh <image.raw>  # scripts only
 ```
 
 apt resolves `tpm2-tools`, `libtss2-tcti-device0t64` and `xxd` (for the OSFV
@@ -867,6 +888,65 @@ Install in the guest with `guest/install-rebuilt-kernel.sh` (adds a
 
 ---
 
+# Ubuntu 26.04 image with the DRTM kernel
+
+`scripts/build-drtm-ubuntu-image.sh [work-dir]` (default
+`./drtm-image-ubuntu`):
+
+1. downloads `ubuntu-26.04-server-cloudimg-arm64.img` of
+   `release-20261212` (`IMAGE_BUILD`), checks it against `SHA256SUMS`,
+   converts it to raw and grows it to 8 GiB (`IMAGE_SIZE`), its root file
+   system with it (resize2fs in a privileged container);
+2. reads the kernel of the image from `/boot`, a separate ext4 partition
+   (XBOOTLDR): `7.0.0-48-generic`, its config and vmlinuz (EFI zboot), and
+   the Ubuntu source version (`7.0.0-48.48`);
+3. rebuilds the kernel (`scripts/build-ubuntu-kernel.sh`) in an
+   `ubuntu:26.04` container: source package from Launchpad, checked against
+   its `.dsc`, `kernel/drtm-patches-7.0`, the installed config with
+   `EFI_ZBOOT=n ARM64_DRTM=y EFI_STUB_DRTM_DEFAULT_AUTO=y ARM_FIRME_ATTEST=y
+   ARM_FFA_TRANSPORT=y TCG_ARM_CRB_FFA=y`. The toolchain is Ubuntu's own:
+   `aarch64-linux-gnu-gcc` 15.2.0-16ubuntu1, `rustc-1.93` with its library
+   source, bindgen 0.72.1 and pahole 1.31, as in the config. Ubuntu computes
+   the symbol CRCs from DWARF (`CONFIG_GENDWARFKSYMS`), so another compiler
+   could change them. The build-time module signing certificate of the
+   Ubuntu kernel is taken out of its vmlinuz and trusted next to Canonical's
+   keys, so that the installed modules verify;
+4. checks the CRCs of the vmlinux exports against
+   `/usr/src/linux-headers-7.0.0-48-generic/Module.symvers` of the image;
+5. installs the kernel as `/boot/vmlinuz-7.0.0-48-generic` (Ubuntu's kept as
+   `.ubuntu`; `INSTALL=poc` only copies it to `/root/drtm-poc`) and the guest
+   scripts;
+6. sets aside the modules of the drivers built in now (`ffa-core`,
+   `ffa-module`, `tpm_crb_ffa`, `tsm_report`) in
+   `/root/drtm-poc/ubuntu-modules-built-in`, installs the rebuilt kernel's
+   `modules.builtin` and runs depmod, so that modprobe takes them as built
+   in. Ubuntu builds `tpm_crb` in and `tpm_crb_ffa` as a module, which
+   `tpm_crb` cannot reach: the stock Ubuntu kernel has no TPM over FF-A;
+7. `configure-image.sh`: root password `ubuntu`, cloud-init disabled (no
+   data source on the FVP), a netplan DHCP configuration (optional), and
+   snapd, multipathd, unattended-upgrades and the apt and motd-news timers
+   masked.
+
+`SKIP_BUILD=1` reuses the kernel of an earlier run, e.g. for a fresh image.
+An Ubuntu kernel package update replaces `/boot/vmlinuz-<release>`.
+
+`kernel/drtm-patches-7.0` is `kernel/drtm-patches` on Ubuntu's 7.0.14:
+
+* 0001-0014, 0017-0021: rebased (`__ASSEMBLER__`, `sysfb_primary_display` in
+  place of `screen_info`, the 7.0 linker script, the configfs-tsm report API
+  `tsm_report_ops`/`tsm_report_register()`/`struct tsm_report_desc`);
+* 0015: `BIT_U32()`/`BIT_U64()` for assembly only (7.0 has them for C);
+* 0016: only the `TPM_ALG_*` IDs for the stub (`efi_pool` is in 7.0);
+* 6.12's 0022 (the TPM CRB over FF-A backport) is dropped: upstream since
+  6.15, without the `DIRECT_REQ2` restriction;
+* 0022, 0023: 6.12's 0023 and 0024. 7.0 still registers the FF-A driver of
+  `tpm_crb_ffa` on each `tpm_crb` probe. With FF-A v1.2 the
+  `PARTITION_INFO_GET_REGS` check is not needed, but keeps the driver right
+  for a v1.1 firmware.
+
+The changed files were compiled with the Ubuntu config; the vmlinux link
+(linker script) and the runtime were not tested yet.
+
 # Kernel DRTM (NVIDIA arm64_drtm series, backported to Debian 6.12)
 
 Source: https://github.com/jgunthorpe/linux/commits/arm64_drtm (16 patches
@@ -966,6 +1046,9 @@ memory such as the GPT tables. Only chip 0's DRAM is in the map.
 ---
 
 # One-shot: Debian image with the DRTM kernel
+
+The Debian 13 kernel (Linux 6.12) negotiates FF-A v1.1: build the firmware
+with `PLAT_FFA_VERSION=0x00010001` for this image.
 
 `scripts/build-drtm-debian-image.sh [work-dir]` runs all of the steps above in
 one go, without root (the image is edited with `debugfs -w`):

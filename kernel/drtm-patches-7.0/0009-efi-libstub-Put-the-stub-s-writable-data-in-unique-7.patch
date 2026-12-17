@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: port <port@local>
+Date: Thu, 17 Dec 2026 15:57:12 +0100
+Subject: [PATCH 09/23] efi/libstub: Put the stub's writable data in unique
+ [7.0 backport, zboot.lds dropped]
+
+---
+ drivers/firmware/efi/libstub/Makefile | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/firmware/efi/libstub/Makefile b/drivers/firmware/efi/libstub/Makefile
+index bd896f36b..f2f02c883 100644
+--- a/drivers/firmware/efi/libstub/Makefile
++++ b/drivers/firmware/efi/libstub/Makefile
+@@ -140,6 +140,16 @@ STUBCOPY_FLAGS-$(CONFIG_ARM64)	+= --prefix-alloc-sections=.init \
+ 				   --prefix-symbols=__efistub_
+ STUBCOPY_RELOC-$(CONFIG_ARM64)	:= R_AARCH64_ABS
+ 
++# Give writable stub state a dedicated section namespace.  objcopy applies
++# section renames before section prefixes, irrespective of their command line
++# ordering, so these become .init.efidata and .init.efibss.
++#
++# The names must stay outside the .init.data.* namespace.  INIT_DATA collects
++# *(.init.data .init.data.*) into a measured kernel output section that the
++# arm64 linker script emits first.
++STUBCOPY_FLAGS-$(CONFIG_EFI_STUB_DRTM) += --rename-section .data=.efidata \
++					   --rename-section .bss=.efibss,load,alloc
++
+ # For RISC-V, we don't need anything special other than arm64. Keep all the
+ # symbols in .init section and make sure that no absolute symbols references
+ # exist.

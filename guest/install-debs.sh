@@ -29,6 +29,7 @@ done
 # Empty package lists: only the .deb files are candidates, not the repository
 # versions the image knows of, which apt would try to download. --fix-broken
 # completes what an earlier dpkg -i of the same files left unconfigured.
-DEBIAN_FRONTEND=noninteractive apt-get -y --fix-broken --no-install-recommends \
+# NEEDRESTART_SUSPEND: Ubuntu's needrestart has nothing to restart offline
+DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get -y --fix-broken --no-install-recommends \
 	-o Dir::State::Lists="$T/lists" -o Dpkg::Use-Pty=0 \
 	install "$T"/debs/*.deb
