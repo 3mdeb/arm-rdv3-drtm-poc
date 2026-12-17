@@ -1,0 +1,41 @@
+From: Michał Żygowski <michal.zygowski@3mdeb.com>
+Subject: [PATCH] tpm: tpm_crb_ffa: register the FF-A driver once
+
+Built in, tpm_crb_ffa_init() registers the FF-A driver from the tpm_crb
+probe. When the TPM partition has not been probed yet, tpm_crb defers
+its probe, and the retry registers the driver again, which fails:
+
+  Error: Driver 'ffa-crb' is already registered, aborting...
+  tpm_crb MSFT0101:00: probe with driver tpm_crb failed with error -16
+
+Register it only on the first call, so that the retry finds the
+partition probed, or keeps deferring.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+diff -ruN a/drivers/char/tpm/tpm_crb_ffa.c b/drivers/char/tpm/tpm_crb_ffa.c
+--- a/drivers/char/tpm/tpm_crb_ffa.c
++++ b/drivers/char/tpm/tpm_crb_ffa.c
+@@ -181,14 +181,21 @@
+  */
+ int tpm_crb_ffa_init(void)
+ {
++	static bool registered;
+ 	int ret = 0;
+ 
+-	if (!IS_MODULE(CONFIG_TCG_ARM_CRB_FFA)) {
++	/*
++	 * Register once: tpm_crb calls this again on each retry of a
++	 * deferred probe, and a second ffa_register() fails with -EBUSY
++	 * ("Driver 'ffa-crb' is already registered").
++	 */
++	if (!IS_MODULE(CONFIG_TCG_ARM_CRB_FFA) && !registered) {
+ 		ret = ffa_register(&tpm_crb_ffa_driver);
+ 		if (ret) {
+ 			tpm_crb_ffa = ERR_PTR(-ENODEV);
+ 			return ret;
+ 		}
++		registered = true;
+ 	}
+ 
+ 	if (!tpm_crb_ffa)

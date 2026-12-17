@@ -324,7 +324,7 @@ TPM regions out of its `ns-memory` ranges.
 ```sh
 trusted-services  upstream c9865ee36a2f0e4a48f01cee731a36b2bf8c2216 + patches/trusted-services/ (11 patches)
   fetches         ms-tpm-20-ref e9fc7b89d865536c46deb63f9c7d0121a3ded49c, Mbed TLS 3.6.5
-tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (34 patches)
+tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (35 patches)
 rmm               upstream 2daea41fca407d18a9e56e8e64482c1912972504 (no patches)
 tf-a-tests        upstream 272b8ce49111b6e7ac730faff726d2d057db4617 + patches/tf-a-tests/ (3 patches)
 edk2-platforms    RD-INFRA-2025.07.03 + patches/edk2-platforms/    (5 patches)
@@ -355,6 +355,7 @@ tf-a series has these parts:
 | 0032      | this PoC, EK and AK binding     | rdv3: BL31 extends RSE slots 15 (`FTPM_EK`) and 16 (`FTPM_AK`) with the SHA-256 the TPM SP reports and locks them, so every platform token binds the EK and the AK without credential activation |
 | 0033      | this PoC, EK stability          | rdv3: the TPM SP endorsement seed is HKDF-SHA256 of the RSE HUK (`rse_huk_derive()`, label `TF-A RD-V3 TPM SP EPS v1`), so the EK and the AK are the same on every boot |
 | 0034      | this PoC, TPM SP measurement    | rdv3: BL2 measures the SPMC, its manifest and the TPM SP package into RSE slots 17-19 |
+| 0035      | this PoC, FF-A in Linux         | rdv3: DRAM2 declared as `ns-memory` in the SPMC manifest; Linux puts its FF-A RX/TX buffers there and Hafnium refuses `FFA_RXTX_MAP` for memory it does not know (no FF-A, no TPM in Linux) |
 
 Each fork patch names its RD-INFRA-2025.07.03 commit in its message. The
 SFCP revert is needed because the RD-INFRA RSE speaks only the RSE comms
@@ -449,7 +450,12 @@ call Tcg2PhysicalPresenceLibProcessRequest).
 The kernel needs the CRB over FF-A driver (`tpm_crb_ffa`, upstream Linux,
 not in 6.12): the DRTM kernel has it (`kernel/drtm-patches/0022`,
 `CONFIG_ARM_FFA_TRANSPORT=y`, `CONFIG_TCG_ARM_CRB_FFA=y`). The stock Debian
-6.12 kernel has no FF-A start method and does not find the TPM.
+6.12 kernel has no FF-A start method and does not find the TPM (`tpm_crb
+MSFT0101:00: cmdReady timed out`; systemd then waits 90 s for
+`dev-tpmrm0.device`). The FF-A driver of Linux needs its RX/TX buffers in
+memory Hafnium knows as normal world memory (tf-a 0035); otherwise
+`ARM FF-A: failed to register FFA RxTx buffers`, and the secure UART shows
+`send page is invalid`.
 
 * Secure UART: `TPM SP: ready, locality 4 for SPMD LP 0xffc0` during BL31
   setup.
@@ -888,6 +894,9 @@ Debian 6.12.107-1 source):
   backported from upstream Linux for the TPM SP. Only FF-A v1.1 direct
   requests: the FF-A driver of 6.12 negotiates v1.1, so the `DIRECT_REQ2`
   path of upstream is left out.
+* `0023`: `tpm_crb_ffa_init()` registers the FF-A driver once. Built in, a
+  deferred `tpm_crb` probe called it again and failed with `Driver 'ffa-crb'
+  is already registered` (-16).
 
 Build: `ARM64_DRTM=y ARM_FIRME_ATTEST=y ARM_FFA_TRANSPORT=y TCG_ARM_CRB_FFA=y`
 on top of the Debian config, default

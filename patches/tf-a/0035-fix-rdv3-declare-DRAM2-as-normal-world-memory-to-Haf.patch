@@ -1,0 +1,43 @@
+From 142a02205f316129a0c84ae1e72510c6c564802a Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Thu, 17 Dec 2026 15:09:30 +0100
+Subject: [PATCH] fix(rdv3): declare DRAM2 as normal world memory to Hafnium
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The SPMC manifest only lists the first DRAM bank as ns-memory. Linux
+allocates its FF-A RX/TX buffers in DRAM2 (its DMA32 zone is empty), and
+Hafnium refuses FFA_RXTX_MAP for memory it does not map in the normal
+world VM ("send page is invalid (expected 0x87, got 0x7c)"). The Linux
+FF-A driver then fails, and with it the TPM CRB over FF-A driver.
+
+Declare DRAM2 (NRD_CSS_DRAM2_BASE, NRD_CSS_DRAM2_SIZE) too.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ .../platform/rdv3/fdts/rdv3_spmc_sp_manifest.dts          | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/fdts/rdv3_spmc_sp_manifest.dts b/plat/arm/board/neoverse_rd/platform/rdv3/fdts/rdv3_spmc_sp_manifest.dts
+index 261af34b1..517df774a 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/fdts/rdv3_spmc_sp_manifest.dts
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/fdts/rdv3_spmc_sp_manifest.dts
+@@ -101,7 +101,13 @@
+ 		reg = <0x0 0x80000000 0x0 0x78FE0000
+ #endif
+ 		      /* CPER NS mappings*/
+-		      0x0 0xFA879000 0x0 0x00010000>;
++		      0x0 0xFA879000 0x0 0x00010000
++		      /*
++		       * DRAM2 (NRD_CSS_DRAM2_BASE, NRD_CSS_DRAM2_SIZE): Linux
++		       * allocates its FF-A RX/TX buffers there, and Hafnium
++		       * refuses FFA_RXTX_MAP for memory it does not know
++		       */
++		      0x80 0x80000000 0x1 0x80000000>;
+ 	};
+ 	memory@2 {
+ 		device_type = "device-memory";
+-- 
+2.55.0
+
