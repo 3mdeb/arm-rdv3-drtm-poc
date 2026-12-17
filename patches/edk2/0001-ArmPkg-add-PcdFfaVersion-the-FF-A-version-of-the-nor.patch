@@ -1,0 +1,73 @@
+From cf76569c79826a3e4465ac6cc04aecbd6b38656e Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Thu, 17 Dec 2026 15:52:40 +0100
+Subject: [PATCH] ArmPkg: add PcdFfaVersion, the FF-A version of the normal
+ world
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+MmCommunicationDxe asked the SPMC for FF-A v1.1. An SPMC before v1.3
+fixes the version of the normal world at its first FF-A call other than
+FFA_VERSION, and Linux 6.15 and later ask for v1.2: when the firmware
+has negotiated v1.1, the FF-A driver of the OS fails to probe.
+
+Add PcdFfaVersion (default v1.2) and negotiate it in MmCommunicationDxe,
+so that the firmware and the OS it boots can use the same version.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ ArmPkg/ArmPkg.dec                                     | 8 ++++++++
+ ArmPkg/Drivers/MmCommunicationDxe/MmCommunicate.h     | 4 ++--
+ ArmPkg/Drivers/MmCommunicationDxe/MmCommunication.inf | 1 +
+ 3 files changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/ArmPkg/ArmPkg.dec b/ArmPkg/ArmPkg.dec
+index daa11c238b..3f62dde1fe 100644
+--- a/ArmPkg/ArmPkg.dec
++++ b/ArmPkg/ArmPkg.dec
+@@ -229,6 +229,14 @@
+   # @Prompt Enable FF-A support.
+   gArmTokenSpaceGuid.PcdFfaEnable|1|UINT32|0x0000005B
+ 
++  ## FF-A version the normal world firmware negotiates with the SPMC
++  #  (FFA_VERSION, bits 30:16 major, 15:0 minor).<BR><BR>
++  #  An SPMC before FF-A v1.3 fixes the version of the normal world at its
++  #  first FF-A call other than FFA_VERSION, so every FF-A caller of the
++  #  firmware and the OS it boots must ask for this same version.<BR>
++  # @Prompt FF-A version of the normal world.
++  gArmTokenSpaceGuid.PcdFfaVersion|0x00010002|UINT32|0x0000005D
++
+ [PcdsFixedAtBuild.common, PcdsPatchableInModule.common]
+   gArmTokenSpaceGuid.PcdFdBaseAddress|0|UINT64|0x0000002B
+   gArmTokenSpaceGuid.PcdFvBaseAddress|0|UINT64|0x0000002D
+diff --git a/ArmPkg/Drivers/MmCommunicationDxe/MmCommunicate.h b/ArmPkg/Drivers/MmCommunicationDxe/MmCommunicate.h
+index 71edf7f491..208099f9b7 100644
+--- a/ArmPkg/Drivers/MmCommunicationDxe/MmCommunicate.h
++++ b/ArmPkg/Drivers/MmCommunicationDxe/MmCommunicate.h
+@@ -17,8 +17,8 @@
+ #define MM_MINOR_VER(x)  ((x) & MM_MINOR_VER_MASK)
+ 
+ #if (FixedPcdGet32 (PcdFfaEnable) == 1)
+-#define MM_CALLER_MAJOR_VER  0x1UL
+-#define MM_CALLER_MINOR_VER  0x1UL
++#define MM_CALLER_MAJOR_VER  ((FixedPcdGet32 (PcdFfaVersion) >> 16) & 0x7FFF)
++#define MM_CALLER_MINOR_VER  (FixedPcdGet32 (PcdFfaVersion) & 0xFFFF)
+ #else
+ #define MM_CALLER_MAJOR_VER  0x1UL
+ #define MM_CALLER_MINOR_VER  0x0UL
+diff --git a/ArmPkg/Drivers/MmCommunicationDxe/MmCommunication.inf b/ArmPkg/Drivers/MmCommunicationDxe/MmCommunication.inf
+index c022c95388..2058994904 100644
+--- a/ArmPkg/Drivers/MmCommunicationDxe/MmCommunication.inf
++++ b/ArmPkg/Drivers/MmCommunicationDxe/MmCommunication.inf
+@@ -57,6 +57,7 @@
+ 
+ [FixedPcd]
+   gArmTokenSpaceGuid.PcdFfaEnable
++  gArmTokenSpaceGuid.PcdFfaVersion
+ 
+ [Depex]
+   gEfiCpuArchProtocolGuid
+-- 
+2.55.0
+

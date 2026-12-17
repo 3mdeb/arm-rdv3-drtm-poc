@@ -1,0 +1,142 @@
+From 8271c82c01bac32c1c6d0086d2fb5ceb7b490f13 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Thu, 17 Dec 2026 15:52:40 +0100
+Subject: [PATCH] Platform/Sgi: negotiate PcdFfaVersion with the SPMC
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The TPM secure partition library asked for FF-A v1.1 to match Linux
+6.12. An SPMC before FF-A v1.3 fixes the version of the normal world at
+its first FF-A call, so Linux 6.15 and later, which ask for v1.2, then
+fail to probe their FF-A driver.
+
+Negotiate gArmTokenSpaceGuid.PcdFfaVersion instead, as MmCommunicationDxe
+does, and set it from EDK2_FFA_VERSION (default 0x00010002, v1.2; build
+with -D EDK2_FFA_VERSION=0x00010001 for a kernel older than 6.15).
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ Platform/ARM/SgiPkg/Include/RdV3TpmSp.h       |  4 +--
+ .../Tpm2DeviceLibCrbFfa/Tpm2DeviceLibCrbFfa.c | 27 +++++++++++++------
+ .../Tpm2DeviceLibCrbFfa.inf                   |  4 +++
+ Platform/ARM/SgiPkg/SgiPlatform.dsc.inc       |  5 ++++
+ 4 files changed, 29 insertions(+), 11 deletions(-)
+
+diff --git a/Platform/ARM/SgiPkg/Include/RdV3TpmSp.h b/Platform/ARM/SgiPkg/Include/RdV3TpmSp.h
+index 4685520a..4934d9eb 100644
+--- a/Platform/ARM/SgiPkg/Include/RdV3TpmSp.h
++++ b/Platform/ARM/SgiPkg/Include/RdV3TpmSp.h
+@@ -26,9 +26,7 @@
+ // FF-A partition ID of the TPM SP (vm2 of the SPMC manifest)
+ #define RDV3_TPM_SP_PARTITION_ID      0x8002
+ 
+-// TPM service of DEN0138
+-#define RDV3_TPM_SP_FFA_VERSION_MAJOR    1
+-#define RDV3_TPM_SP_FFA_VERSION_MINOR    1
++// TPM service of DEN0138 (FF-A version: gArmTokenSpaceGuid.PcdFfaVersion)
+ #define RDV3_TPM_SP_FUNC_START           0x0F000201
+ #define RDV3_TPM_SP_START_COMMAND        0
+ #define RDV3_TPM_SP_START_LOCALITY       1
+diff --git a/Platform/ARM/SgiPkg/Library/Tpm2DeviceLibCrbFfa/Tpm2DeviceLibCrbFfa.c b/Platform/ARM/SgiPkg/Library/Tpm2DeviceLibCrbFfa/Tpm2DeviceLibCrbFfa.c
+index 1afe904d..cd63a8f6 100644
+--- a/Platform/ARM/SgiPkg/Library/Tpm2DeviceLibCrbFfa/Tpm2DeviceLibCrbFfa.c
++++ b/Platform/ARM/SgiPkg/Library/Tpm2DeviceLibCrbFfa/Tpm2DeviceLibCrbFfa.c
+@@ -22,6 +22,7 @@
+ #include <Library/BaseMemoryLib.h>
+ #include <Library/DebugLib.h>
+ #include <Library/IoLib.h>
++#include <Library/PcdLib.h>
+ #include <Library/Tpm2DeviceLib.h>
+ 
+ #include <RdV3TpmSp.h>
+@@ -45,12 +46,14 @@ TpmSpCallSmc (
+ /**
+   Negotiate the FF-A version and get the FF-A ID of the normal world.
+ 
+-  The normal world must use one FF-A version: MmCommunicationDxe and Linux
+-  ask for v1.1 too.
++  Asks for PcdFfaVersion. The SPMC fixes the version of the normal world at
++  its first other FF-A call, so MmCommunicationDxe and the OS must ask for the
++  same version: v1.2 (the default) for Linux 6.15 and later, v1.1 for older
++  kernels.
+ 
+   @param[out]  PartId  FF-A ID of the caller.
+ 
+-  @retval EFI_SUCCESS      FF-A v1.1 is available.
++  @retval EFI_SUCCESS      The SPMC accepted PcdFfaVersion.
+   @retval EFI_UNSUPPORTED  No compatible FF-A implementation.
+ **/
+ STATIC
+@@ -60,20 +63,28 @@ FfaInit (
+   )
+ {
+   ARM_SMC_ARGS  Args;
++  UINT32        Wanted;
+   UINT32        Version;
+ 
++  Wanted = FixedPcdGet32 (PcdFfaVersion);
++
+   ZeroMem (&Args, sizeof (Args));
+   Args.Arg0 = ARM_SVC_ID_FFA_VERSION_AARCH32;
+-  Args.Arg1 = (RDV3_TPM_SP_FFA_VERSION_MAJOR << FFA_VERSION_MAJOR_SHIFT) |
+-              RDV3_TPM_SP_FFA_VERSION_MINOR;
++  Args.Arg1 = Wanted;
+   ArmCallSmc (&Args);
+   Version = (UINT32)Args.Arg0;
+   if (((Version & BIT31) != 0) ||
+       (((Version >> FFA_VERSION_MAJOR_SHIFT) & FFA_VERSION_MAJOR_MASK) !=
+-       RDV3_TPM_SP_FFA_VERSION_MAJOR) ||
+-      ((Version & 0xFFFF) < RDV3_TPM_SP_FFA_VERSION_MINOR))
++       ((Wanted >> FFA_VERSION_MAJOR_SHIFT) & FFA_VERSION_MAJOR_MASK)) ||
++      ((Version & 0xFFFF) < (Wanted & 0xFFFF)))
+   {
+-    DEBUG ((DEBUG_WARN, "%a: no FF-A v1.1 (0x%x)\n", __func__, Version));
++    DEBUG ((
++      DEBUG_WARN,
++      "%a: FF-A version 0x%x refused (0x%x)\n",
++      __func__,
++      Wanted,
++      Version
++      ));
+     return EFI_UNSUPPORTED;
+   }
+ 
+diff --git a/Platform/ARM/SgiPkg/Library/Tpm2DeviceLibCrbFfa/Tpm2DeviceLibCrbFfa.inf b/Platform/ARM/SgiPkg/Library/Tpm2DeviceLibCrbFfa/Tpm2DeviceLibCrbFfa.inf
+index ac47bbea..2732c970 100644
+--- a/Platform/ARM/SgiPkg/Library/Tpm2DeviceLibCrbFfa/Tpm2DeviceLibCrbFfa.inf
++++ b/Platform/ARM/SgiPkg/Library/Tpm2DeviceLibCrbFfa/Tpm2DeviceLibCrbFfa.inf
+@@ -34,3 +34,7 @@
+   BaseMemoryLib
+   DebugLib
+   IoLib
++  PcdLib
++
++[FixedPcd]
++  gArmTokenSpaceGuid.PcdFfaVersion
+diff --git a/Platform/ARM/SgiPkg/SgiPlatform.dsc.inc b/Platform/ARM/SgiPkg/SgiPlatform.dsc.inc
+index d93f78f8..d21916c0 100644
+--- a/Platform/ARM/SgiPkg/SgiPlatform.dsc.inc
++++ b/Platform/ARM/SgiPkg/SgiPlatform.dsc.inc
+@@ -36,6 +36,10 @@
+ 
+   # To enable FF-A as communication protocol between SP and Non secure world
+   DEFINE EDK2_ENABLE_FFA                   = FALSE
++  # FF-A version of the normal world (PcdFfaVersion): 0x00010002 (v1.2) for
++  # Linux 6.15 and later, 0x00010001 (v1.1) for older kernels. The SPMC
++  # fixes it at the first FF-A call, so the OS must ask for the same one.
++  DEFINE EDK2_FFA_VERSION                  = 0x00010002
+   DEFINE EDK2_ENABLE_TPM_SP                = FALSE
+ 
+   # To enable drivers required for SPMC running at EL3
+@@ -255,6 +259,7 @@
+ !if $(EDK2_ENABLE_FFA) == FALSE
+   gArmTokenSpaceGuid.PcdFfaEnable|0
+ !endif
++  gArmTokenSpaceGuid.PcdFfaVersion|$(EDK2_FFA_VERSION)
+ 
+ ################################################################################
+ #
+-- 
+2.55.0
+

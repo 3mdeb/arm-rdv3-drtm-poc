@@ -1,0 +1,38 @@
+From 14a9c33cbcb4da39c2eb27f72ebdff7c2c809c4f Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Thu, 17 Dec 2026 15:52:51 +0100
+Subject: [PATCH] rdv3: select the FF-A version of UEFI with PLAT_FFA_VERSION
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+UEFI negotiates FF-A v1.2 by default (PcdFfaVersion), for Linux 6.15 and
+later. Hafnium fixes the version of the normal world at the first FF-A
+call, so PLAT_FFA_VERSION=0x00010001 builds UEFI for a kernel that asks
+for v1.1, such as Linux 6.12.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ configs/rdv3/rdv3 | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/configs/rdv3/rdv3 b/configs/rdv3/rdv3
+index e0ead71..55d2eb3 100755
+--- a/configs/rdv3/rdv3
++++ b/configs/rdv3/rdv3
+@@ -199,6 +199,12 @@ fi
+ if [ "$TF_A_ENABLE_SEL2_SPMC" == "1" ]; then
+ 	UEFI_PLAT_rdv3[defines]="${UEFI_PLAT_rdv3[defines]} -D EDK2_ENABLE_FFA -D EDK2_SPMC_AT_EL2"
+ fi
++# FF-A version UEFI negotiates; Hafnium keeps it for the OS, which must ask
++# for the same one. Default (empty): v1.2, for Linux 6.15 and later (Ubuntu
++# 26.04). PLAT_FFA_VERSION=0x00010001 for Linux 6.12 (Debian 13).
++if [ -n "${PLAT_FFA_VERSION:-}" ]; then
++	UEFI_PLAT_rdv3[defines]="${UEFI_PLAT_rdv3[defines]} -D EDK2_FFA_VERSION=$PLAT_FFA_VERSION"
++fi
+ UEFI_PLAT_rdv3[defines]="${UEFI_PLAT_rdv3[defines]} -D EDK2_ENABLE_RAS=$TF_A_RAS_FW_FIRST"
+ UEFI_PLAT_rdv3[binary]="BL33_AP_UEFI.fd"
+ UEFI_PLAT_rdv3[outbin]=uefi.bin
+-- 
+2.55.0
+
