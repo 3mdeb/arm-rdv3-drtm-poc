@@ -897,6 +897,12 @@ Debian 6.12.107-1 source):
 * `0023`: `tpm_crb_ffa_init()` registers the FF-A driver once. Built in, a
   deferred `tpm_crb` probe called it again and failed with `Driver 'ffa-crb'
   is already registered` (-16).
+* `0024`: the FF-A driver uses `FFA_PARTITION_INFO_GET_REGS` only with a
+  negotiated FF-A v1.2. 6.12 negotiates v1.1 but used it whenever the SPMC
+  reported it (Hafnium does to v1.1 callers too); the TF-A SPMD returns only
+  x0-x7 to a v1.1 normal world, the descriptors past x7 were cut, the TPM SP
+  got half a UUID and `tpm_crb` stayed deferred (`MSFT0101:00: deferred
+  probe pending`, systemd waiting for `dev-tpmrm0.device`).
 
 Build: `ARM64_DRTM=y ARM_FIRME_ATTEST=y ARM_FFA_TRANSPORT=y TCG_ARM_CRB_FFA=y`
 on top of the Debian config, default
