@@ -1,0 +1,55 @@
+From 74708dd6019c7235c13bc2b63abaa749ea7fc439 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Fri, 18 Dec 2026 11:52:30 +0100
+Subject: [PATCH] fix(tpm): handle goIdle and cmdReady in the CRB start request
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Linux 7.0 tpm_crb idles a TPM with the Arm FF-A start method: it writes
+goIdle or cmdReady to TPM_CRB_CTRL_REQ and sends the FF-A start request
+of type command, then waits for the bit to clear. The command handler
+only took TPM_CRB_CTRL_START requests and answered these with
+TPM_ERROR_INV_CRB_CTRL_DATA, which failed the tpm_crb probe with
+-ENOEXEC.
+
+Acknowledge goIdle and cmdReady by clearing TPM_CRB_CTRL_REQ, track the
+idle bit of TPM_CRB_CTRL_STS, and run a command too if one is started.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ .../service/tpm/provider/tpm_crb_provider.c    | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/components/service/tpm/provider/tpm_crb_provider.c b/components/service/tpm/provider/tpm_crb_provider.c
+index f3e4f74b..2b65c29b 100644
+--- a/components/service/tpm/provider/tpm_crb_provider.c
++++ b/components/service/tpm/provider/tpm_crb_provider.c
+@@ -195,6 +195,24 @@ static rpc_status_t command_handler(void *context, struct rpc_request *req)
+ 	/* The locality which made the request */
+ 	req_loc = this_instance->loc_ptr[locality];
+ 
++	/*
++	 * TPM_CRB_CTRL_REQ_x: goIdle and cmdReady. Linux 7.0 (tpm_crb, not 6.12)
++	 * sends the command start request for them as well. The TPM is always
++	 * ready: track the idle state and acknowledge by clearing the bits.
++	 */
++	if (req_loc->ctrl_request & (CRB_CTRL_REQ_CMD_READY | CRB_CTRL_REQ_GO_IDLE)) {
++		if (req_loc->ctrl_request & CRB_CTRL_REQ_GO_IDLE)
++			req_loc->ctrl_status |= CRB_CTRL_STS_TPM_IDLE;
++		if (req_loc->ctrl_request & CRB_CTRL_REQ_CMD_READY)
++			req_loc->ctrl_status &= ~CRB_CTRL_STS_TPM_IDLE;
++		req_loc->ctrl_request = 0;
++
++		if (!(req_loc->ctrl_start & CRB_CTRL_START_COMMAND)) {
++			req->service_status = TPM_STATUS_OK;
++			return RPC_SUCCESS;
++		}
++	}
++
+ 	if (!(req_loc->ctrl_start & CRB_CTRL_START_COMMAND)) {
+ 		req->service_status = TPM_ERROR_INV_CRB_CTRL_DATA;
+ 		return RPC_ERROR_INTERNAL;
+-- 
+2.55.0
+

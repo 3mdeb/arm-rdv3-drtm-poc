@@ -345,11 +345,12 @@ v1.2. `EDK2_FFA_VERSION` sets the PCD, the build option
 | 0009  | `rdv3-sp`: the volatile NV backend keeps the committed NV image in RAM (ms-tpm reloads it in `_TPM_Init()`; dropping it lost the manufactured state) |
 | 0010  | ms-tpm-20-ref patch: `BnFromMbed()` converts only the significant limbs of an Mbed TLS bignum (the ECP arithmetic over-allocates; P-384 keys put the TPM into failure mode) |
 | 0011  | `rdv3_ftpm.dts.in`: non-secure interrupts queued while the SP runs (signaled ones leave the SP preempted: EDK2 gets `FFA_INTERRUPT`, later requests `FFA_BUSY`) |
+| 0012  | CRB start request: goIdle/cmdReady of `TPM_CRB_CTRL_REQ` acknowledged (Linux 7.0 `tpm_crb` sends the start request for them; without this its probe fails with -8, `INV_CRB_CTRL_DATA`) |
 
 ### Sources
 
 ```sh
-trusted-services  upstream c9865ee36a2f0e4a48f01cee731a36b2bf8c2216 + patches/trusted-services/ (11 patches)
+trusted-services  upstream c9865ee36a2f0e4a48f01cee731a36b2bf8c2216 + patches/trusted-services/ (12 patches)
   fetches         ms-tpm-20-ref e9fc7b89d865536c46deb63f9c7d0121a3ded49c, Mbed TLS 3.6.5
 tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (36 patches)
 rmm               upstream 2daea41fca407d18a9e56e8e64482c1912972504 (no patches)
