@@ -1,0 +1,46 @@
+From 95558519acfc1a28af75bb5d50992eb4b232aa2a Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Fri, 18 Dec 2026 10:08:26 +0100
+Subject: [PATCH] SecurityPkg/Tcg2ConfigDxe: report the active CRB interface as
+ supported
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The setup page takes the supported interfaces from the PTP interface
+identifier register. A CRB started by an Arm SMC or FF-A call instead of
+the CRB start register, as the firmware TPMs of Arm platforms, may not
+implement that register (Trusted Services leaves it zero), so the page
+shows no supported interface for the CRB that is in use.
+
+Treat the CRB as supported when the platform reports it as the active
+interface (PcdActiveTpmInterfaceType).
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ SecurityPkg/Tcg/Tcg2Config/Tcg2ConfigImpl.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/SecurityPkg/Tcg/Tcg2Config/Tcg2ConfigImpl.c b/SecurityPkg/Tcg/Tcg2Config/Tcg2ConfigImpl.c
+index aec7a903cf..d8a106ba8a 100644
+--- a/SecurityPkg/Tcg/Tcg2Config/Tcg2ConfigImpl.c
++++ b/SecurityPkg/Tcg/Tcg2Config/Tcg2ConfigImpl.c
+@@ -980,6 +980,15 @@ InstallTcg2ConfigForm (
+       case Tpm2PtpInterfaceCrb:
+         Tcg2ConfigInfo.TpmDeviceInterfacePtpFifoSupported = IsPtpFifoSupported ((VOID *)(UINTN)PcdGet64 (PcdTpmBaseAddress));
+         Tcg2ConfigInfo.TpmDeviceInterfacePtpCrbSupported  = IsPtpCrbSupported ((VOID *)(UINTN)PcdGet64 (PcdTpmBaseAddress));
++        //
++        // A CRB started by an Arm SMC or FF-A call, rather than by the CRB
++        // start register, may not implement the PTP interface identifier.
++        // The active interface reported by the platform is supported anyway.
++        //
++        if (TpmDeviceInterfaceDetected == Tpm2PtpInterfaceCrb) {
++          Tcg2ConfigInfo.TpmDeviceInterfacePtpCrbSupported = TRUE;
++        }
++
+         TempBuffer[0]                                     = 0;
+         if (Tcg2ConfigInfo.TpmDeviceInterfacePtpFifoSupported) {
+           if (TempBuffer[0] != 0) {
+-- 
+2.55.0
+

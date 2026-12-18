@@ -354,8 +354,8 @@ trusted-services  upstream c9865ee36a2f0e4a48f01cee731a36b2bf8c2216 + patches/tr
 tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (35 patches)
 rmm               upstream 2daea41fca407d18a9e56e8e64482c1912972504 (no patches)
 tf-a-tests        upstream 272b8ce49111b6e7ac730faff726d2d057db4617 + patches/tf-a-tests/ (3 patches)
-edk2              RD-INFRA-2024.12.20 + patches/edk2/              (1 patch)
-edk2-platforms    RD-INFRA-2025.07.03 + patches/edk2-platforms/    (6 patches)
+edk2              RD-INFRA-2024.12.20 + patches/edk2/              (2 patches)
+edk2-platforms    RD-INFRA-2025.07.03 + patches/edk2-platforms/    (7 patches)
 build-scripts     RD-INFRA-2025.07.03 + patches/build-scripts/     (6 patches)
 container-scripts RD-INFRA-2024.12.20 + patches/container-scripts/ (2 patches)
 tf-m              RD-INFRA-2025.07.03 + patches/tf-m/              (1 patch)
@@ -457,7 +457,12 @@ Hafnium and StMM). On the EDK2 side that adds:
   device selection, replaces Tcg2ConfigPei which defaults to TPM 1.2), Tcg2Pei
   (TPM2_Startup, firmware measurements), Tcg2Dxe (EFI_TCG2_PROTOCOL, event
   log handed to Linux) and Tcg2ConfigDxe (Device Manager > TCG2
-  Configuration).
+  Configuration). TpmSpConfigPei sets `PcdActiveTpmInterfaceType` to CRB
+  (edk2-platforms 0007), and Tcg2ConfigDxe treats the active CRB as
+  supported even though the TPM SP leaves the PTP interface identifier
+  register zero (edk2 0002, for any CRB started by an Arm SMC or FF-A
+  call), so the menu shows the interface as "PTP CRB" instead of
+  "Unknown".
 
 `PcdTpm2HashMask` is `0x7` (SHA1/SHA256/SHA384) and those three hash
 instances are linked: the ms-tpm-20-ref of Trusted Services allocates all

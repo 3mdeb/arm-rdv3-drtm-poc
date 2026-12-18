@@ -1,0 +1,66 @@
+From cdf554095c2943f0d59cb995982b13ab88564bdf Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Fri, 18 Dec 2026 10:08:26 +0100
+Subject: [PATCH] Platform/Sgi: report the TPM SP interface as CRB
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+PcdActiveTpmInterfaceType stayed 0xFF, so the TCG2 setup page showed the
+TPM device interface as "Unknown". TpmSpConfigPei sets it to CRB when the
+TPM SP answers: the TPM SP is a CRB with the FF-A start method.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ .../ARM/SgiPkg/Drivers/TpmSpConfigPei/TpmSpConfigPei.c    | 8 ++++++++
+ .../ARM/SgiPkg/Drivers/TpmSpConfigPei/TpmSpConfigPei.inf  | 1 +
+ Platform/ARM/SgiPkg/TpmSp.dsc.inc                         | 2 ++
+ 3 files changed, 11 insertions(+)
+
+diff --git a/Platform/ARM/SgiPkg/Drivers/TpmSpConfigPei/TpmSpConfigPei.c b/Platform/ARM/SgiPkg/Drivers/TpmSpConfigPei/TpmSpConfigPei.c
+index 8a723471..364734ec 100644
+--- a/Platform/ARM/SgiPkg/Drivers/TpmSpConfigPei/TpmSpConfigPei.c
++++ b/Platform/ARM/SgiPkg/Drivers/TpmSpConfigPei/TpmSpConfigPei.c
+@@ -65,6 +65,14 @@ TpmSpConfigPeimEntryPoint (
+   } else {
+     DEBUG ((DEBUG_INFO, "%a: TPM SP (TPM 2.0, CRB/FF-A)\n", __func__));
+     Instance = &gEfiTpmDeviceInstanceTpm20DtpmGuid;
++
++    //
++    // A CRB with the FF-A start method, which Tcg2ConfigDxe shows as the
++    // active interface. The CRB of the TPM SP has no interface identifier
++    // register to probe.
++    //
++    Status = PcdSet8S (PcdActiveTpmInterfaceType, Tpm2PtpInterfaceCrb);
++    ASSERT_EFI_ERROR (Status);
+   }
+ 
+   Size   = sizeof (EFI_GUID);
+diff --git a/Platform/ARM/SgiPkg/Drivers/TpmSpConfigPei/TpmSpConfigPei.inf b/Platform/ARM/SgiPkg/Drivers/TpmSpConfigPei/TpmSpConfigPei.inf
+index f41b5950..33ff4d4b 100644
+--- a/Platform/ARM/SgiPkg/Drivers/TpmSpConfigPei/TpmSpConfigPei.inf
++++ b/Platform/ARM/SgiPkg/Drivers/TpmSpConfigPei/TpmSpConfigPei.inf
+@@ -46,6 +46,7 @@
+ [Pcd]
+   gEfiSecurityPkgTokenSpaceGuid.PcdTpmInstanceGuid                 ## PRODUCES
+   gEfiSecurityPkgTokenSpaceGuid.PcdTcgPhysicalPresenceInterfaceVer ## CONSUMES
++  gEfiSecurityPkgTokenSpaceGuid.PcdActiveTpmInterfaceType          ## SOMETIMES_PRODUCES
+ 
+ [Depex]
+   # The CRB pages are mapped by the post-memory MMU configuration
+diff --git a/Platform/ARM/SgiPkg/TpmSp.dsc.inc b/Platform/ARM/SgiPkg/TpmSp.dsc.inc
+index 2de91cf2..4e6fdf3a 100644
+--- a/Platform/ARM/SgiPkg/TpmSp.dsc.inc
++++ b/Platform/ARM/SgiPkg/TpmSp.dsc.inc
+@@ -44,6 +44,8 @@
+   gEfiSecurityPkgTokenSpaceGuid.PcdTpm2InitializationPolicy|1
+   # gEfiTpmDeviceInstanceTpm20DtpmGuid
+   gEfiSecurityPkgTokenSpaceGuid.PcdTpmInstanceGuid|{0x5a, 0xf2, 0x6b, 0x28, 0xc3, 0xc2, 0x8c, 0x40, 0xb3, 0xb4, 0x25, 0xe6, 0x75, 0x8b, 0x73, 0x17}
++  # Set to CRB by TpmSpConfigPei, shown by Tcg2ConfigDxe
++  gEfiSecurityPkgTokenSpaceGuid.PcdActiveTpmInterfaceType|0xFF
+   #
+   # Must match the banks the TPM SP allocates: SHA1, SHA256 and SHA384,
+   # every bank the ms-tpm-20-ref of Trusted Services implements.
+-- 
+2.55.0
+
