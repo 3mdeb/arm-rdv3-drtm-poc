@@ -351,7 +351,7 @@ v1.2. `EDK2_FFA_VERSION` sets the PCD, the build option
 ```sh
 trusted-services  upstream c9865ee36a2f0e4a48f01cee731a36b2bf8c2216 + patches/trusted-services/ (11 patches)
   fetches         ms-tpm-20-ref e9fc7b89d865536c46deb63f9c7d0121a3ded49c, Mbed TLS 3.6.5
-tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (35 patches)
+tf-a              upstream 808ea37123928aa73b0e240559297e84e59463bd + patches/tf-a/ (36 patches)
 rmm               upstream 2daea41fca407d18a9e56e8e64482c1912972504 (no patches)
 tf-a-tests        upstream 272b8ce49111b6e7ac730faff726d2d057db4617 + patches/tf-a-tests/ (3 patches)
 edk2              RD-INFRA-2024.12.20 + patches/edk2/              (2 patches)
@@ -385,6 +385,7 @@ tf-a series has these parts:
 | 0033      | this PoC, EK stability          | rdv3: the TPM SP endorsement seed is HKDF-SHA256 of the RSE HUK (`rse_huk_derive()`, label `TF-A RD-V3 TPM SP EPS v1`), so the EK and the AK are the same on every boot |
 | 0034      | this PoC, TPM SP measurement    | rdv3: BL2 measures the SPMC, its manifest and the TPM SP package into RSE slots 17-19 |
 | 0035      | this PoC, FF-A in Linux         | rdv3: DRAM2 declared as `ns-memory` in the SPMC manifest; Linux puts its FF-A RX/TX buffers there and Hafnium refuses `FFA_RXTX_MAP` for memory it does not know (no FF-A, no TPM in Linux) |
+| 0036      | this PoC, FF-A in Linux         | rdv3: the SPMC manifest declares FF-A v1.2, the version Hafnium implements; with v1.1 the SPMD zeroes x8-x17 of SPMC responses to a v1.2 normal world, which truncates `FFA_PARTITION_INFO_GET_REGS` (Linux 7.0 saw the TPM SP UUID as `17b862a4-1806-4faf-0000-000000000000`: no TPM) |
 
 Each fork patch names its RD-INFRA-2025.07.03 commit in its message. The
 SFCP revert is needed because the RD-INFRA RSE speaks only the RSE comms

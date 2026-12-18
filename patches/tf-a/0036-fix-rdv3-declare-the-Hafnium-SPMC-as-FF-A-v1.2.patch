@@ -1,0 +1,42 @@
+From 257b3b01118612a2eddde8457a2094d08252c745 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Micha=C5=82=20=C5=BBygowski?= <michal.zygowski@3mdeb.com>
+Date: Fri, 18 Dec 2026 11:02:20 +0100
+Subject: [PATCH] fix(rdv3): declare the Hafnium SPMC as FF-A v1.2
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Hafnium of RD-INFRA implements FF-A v1.2 (FFA_VERSION_COMPILED), but
+the SPMC manifest declared v1.1. The SPMD takes the SPMC version from
+that manifest and, for an SMC64 response to a normal world that
+negotiated v1.2, zeroes x8-x17 when the SPMC is below v1.2.
+
+That truncates FFA_PARTITION_INFO_GET_REGS responses: Linux 7.0
+negotiates v1.2 and reads the partition UUIDs from x3-x17, so it saw
+the TPM SP as 17b862a4-1806-4faf-0000-000000000000 and the third
+partition as the Null UUID. tpm_crb_ffa never matched and tpm_crb
+deferred its probe forever.
+
+Declare v1.2, the version Hafnium negotiates.
+
+Signed-off-by: Michał Żygowski <michal.zygowski@3mdeb.com>
+---
+ .../neoverse_rd/platform/rdv3/fdts/rdv3_spmc_sp_manifest.dts    | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/plat/arm/board/neoverse_rd/platform/rdv3/fdts/rdv3_spmc_sp_manifest.dts b/plat/arm/board/neoverse_rd/platform/rdv3/fdts/rdv3_spmc_sp_manifest.dts
+index 517df774a..667c7625f 100644
+--- a/plat/arm/board/neoverse_rd/platform/rdv3/fdts/rdv3_spmc_sp_manifest.dts
++++ b/plat/arm/board/neoverse_rd/platform/rdv3/fdts/rdv3_spmc_sp_manifest.dts
+@@ -17,7 +17,7 @@
+ 	attribute {
+ 		spmc_id = <0x8000>;
+ 		maj_ver = <0x1>;
+-		min_ver = <0x1>;
++		min_ver = <0x2>;
+ 		exec_state = <0x0>;
+ 		load_address = <0x0 0xfa889000>;
+ 		entrypoint = <0x0 0xfa889000>;
+-- 
+2.55.0
+
