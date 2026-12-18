@@ -41,7 +41,9 @@
 #                       PATCHES= (empty) for a plain rebuild
 #   EXTRA_CONFIG="..."  options on top of the Ubuntu config (default: plain
 #                       Image, DRTM, the FIRME attestation driver, FF-A and
-#                       the TPM CRB over FF-A built in)
+#                       the TPM CRB over FF-A built in, and the Ubuntu
+#                       modules loaded without their BTF, which describes
+#                       the types of the Ubuntu vmlinux)
 #   OUT_SUFFIX=<s>      kernel image suffix (default .drtm)
 #   INSTALL=default|poc
 #       default (default) replace /boot/vmlinuz-<krel>, so the image boots
@@ -67,7 +69,7 @@ UBUNTU_RELEASE=${UBUNTU_RELEASE:-26.04}
 IMAGE_BUILD=${IMAGE_BUILD:-release-20261212}
 IMAGE_SIZE=${IMAGE_SIZE-8G}
 PATCHES=${PATCHES-$POC/kernel/drtm-patches-7.0}
-EXTRA_CONFIG=${EXTRA_CONFIG-EFI_ZBOOT=n ARM64_DRTM=y EFI_STUB_DRTM_DEFAULT_OFF=n EFI_STUB_DRTM_DEFAULT_AUTO=y ARM_FIRME_ATTEST=y ARM_FFA_TRANSPORT=y TCG_ARM_CRB_FFA=y}
+EXTRA_CONFIG=${EXTRA_CONFIG-EFI_ZBOOT=n ARM64_DRTM=y EFI_STUB_DRTM_DEFAULT_OFF=n EFI_STUB_DRTM_DEFAULT_AUTO=y ARM_FIRME_ATTEST=y ARM_FFA_TRANSPORT=y TCG_ARM_CRB_FFA=y MODULE_ALLOW_BTF_MISMATCH=y}
 OUT_SUFFIX=${OUT_SUFFIX-.drtm}
 INSTALL=${INSTALL:-default}
 export ROOT_PASSWORD=${ROOT_PASSWORD-ubuntu}

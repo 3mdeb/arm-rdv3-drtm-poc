@@ -910,7 +910,14 @@ Install in the guest with `guest/install-rebuilt-kernel.sh` (adds a
    `ubuntu:26.04` container: source package from Launchpad, checked against
    its `.dsc`, `kernel/drtm-patches-7.0`, the installed config with
    `EFI_ZBOOT=n ARM64_DRTM=y EFI_STUB_DRTM_DEFAULT_AUTO=y ARM_FIRME_ATTEST=y
-   ARM_FFA_TRANSPORT=y TCG_ARM_CRB_FFA=y`. The toolchain is Ubuntu's own:
+   ARM_FFA_TRANSPORT=y TCG_ARM_CRB_FFA=y MODULE_ALLOW_BTF_MISMATCH=y`.
+   The BTF of the Ubuntu modules is split BTF on top of the BTF of the
+   Ubuntu vmlinux, whose type IDs the rebuilt vmlinux does not keep; without
+   `MODULE_ALLOW_BTF_MISMATCH` every module load fails with "failed to
+   validate module BTF: -22" (and dracut stops at "iscsiroot requested but
+   kernel/initrd does not support iscsi", its first modprobe). With it the
+   modules load without their BTF (no BPF on module types). The toolchain
+   is Ubuntu's own:
    `aarch64-linux-gnu-gcc` 15.2.0-16ubuntu1, `rustc-1.93` with its library
    source, bindgen 0.72.1 and pahole 1.31, as in the config. Ubuntu computes
    the symbol CRCs from DWARF (`CONFIG_GENDWARFKSYMS`), so another compiler
