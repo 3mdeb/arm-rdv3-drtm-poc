@@ -219,19 +219,28 @@ variables.
    export RDV3_MODEL_SCRIPTS=$PWD/../model-scripts/rdinfra
    export RDV3_DISK_IMAGE=$PWD/../drtm-image-ubuntu/ubuntu-26.04-server-cloudimg-arm64.raw
    scripts/rdv3-fvp.sh start
-   FIRME_ATTESTATION_IAK=$PWD/iak.pem CONFIG=arm-rdv3-fvp-drtm \
+   FIRME_ATTESTATION_IAK=$PWD/iak.pem CONFIG=arm-rdv3-fvp-drtm-ubuntu \
        RTE_IP=127.0.0.1 SNIPEIT_NO=1 scripts/run.sh firme-attestation
    ```
 
    The suite waits for the boot (up to an hour on the FVP) and for the DRTM
    launch, and FAT003.001 restarts the model with the same environment. All
-   nine tests pass; the logs are in `logs/arm-rdv3-fvp-drtm/`.
+   nine tests pass; the logs are in `logs/arm-rdv3-fvp-drtm-ubuntu/`.
    `scripts/rdv3-fvp.sh stop` stops the model.
 
    The model's telnet port takes one connection: start the model again for
    every run, or pass `-v RDV3_FVP_RESTART:True` to `scripts/run.sh` to have
    the suite start it, and follow the console with `tail -f` on the UART log
    that `start` prints instead of connecting with telnet.
+
+   OSFV has a platform config per image on top of `arm-rdv3-fvp-drtm`
+   (meta-trenchboot's image): `arm-rdv3-fvp-drtm-ubuntu` for the Ubuntu
+   26.04 image and `arm-rdv3-fvp-drtm-debian` for the Debian 13 image of
+   step 5 (`INSTALL=default`, firmware built with
+   `PLAT_FFA_VERSION=0x00010001`). The same `CONFIG` runs the `arm-drtm`
+   suite (`scripts/run.sh arm-drtm`); its tests of a boot without the
+   launch and of DRTM_GET_ERROR/SET_ERROR/CLOSE_LOCALITY skip on these
+   images (GRUB, no securityfs files for those functions).
 
 ## TPM secure partition (Trusted Services fTPM SP, CRB over FF-A)
 
@@ -843,7 +852,7 @@ Open points:
   and the PAT bound to the quote, signed by the CPAK from
   `verify-drtm-evidence.py cpak`. TFTF tests the Non-secure `PAT_GET`:
   `PLAT_TFTF_TESTS=firme-service ./build-scripts/build-test-tf-a-tests.sh -p rdv3 all`;
-* OSFV's `firme-attestation` tests (`arm-rdv3-fvp-drtm` platform config, see
+* OSFV's `firme-attestation` tests (`arm-rdv3-fvp-drtm-ubuntu` platform config, see
   [7. Run the FIRME attestation tests
   (OSFV)](#7-run-the-firme-attestation-tests-osfv)) use the firmware AK with
   the `firme-rdv3` Veraison scheme (`veraison-schemes`), references from the
