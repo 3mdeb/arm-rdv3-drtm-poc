@@ -103,11 +103,19 @@ docker run --rm -v "$WORK:/work" ${PATCHES:+-v "$PATCHES:/patches:ro"} \
 	fi
 
 	# The certificate of the key that signed the installed modules, from the
-	# Ubuntu vmlinuz: EFI zboot ("zimg" at 4, payload offset and size at 8
+	# Ubuntu vmlinuz: possibly a "stubble" PE (the kernel in its .linux
+	# section), then EFI zboot ("zimg" at 4, payload offset and size at 8
 	# and 12, compression at 24) around the Image
 	python3 - /work/vmlinuz-$KREL.ubuntu.in /work/ubuntu-image.bin <<"PY"
 import struct, subprocess, sys
 d = open(sys.argv[1], "rb").read()
+pe = struct.unpack_from("<I", d, 0x3c)[0]
+nsec, optsz = struct.unpack_from("<H", d, pe + 6)[0], struct.unpack_from("<H", d, pe + 20)[0]
+for i in range(nsec):
+    name, vsize, _, rsize, roff = struct.unpack_from("<8sIIII", d, pe + 24 + optsz + 40 * i)
+    if name.rstrip(b"\0") == b".linux":
+        d = d[roff:roff + min(vsize, rsize)]
+        break
 if d[4:8] == b"zimg":
     off, size = struct.unpack_from("<II", d, 8)
     comp = d[24:32].rstrip(b"\0").decode()

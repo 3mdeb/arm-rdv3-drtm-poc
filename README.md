@@ -898,8 +898,9 @@ Install in the guest with `guest/install-rebuilt-kernel.sh` (adds a
    converts it to raw and grows it to 8 GiB (`IMAGE_SIZE`), its root file
    system with it (resize2fs in a privileged container);
 2. reads the kernel of the image from `/boot`, a separate ext4 partition
-   (XBOOTLDR): `7.0.0-48-generic`, its config and vmlinuz (EFI zboot), and
-   the Ubuntu source version (`7.0.0-48.48`);
+   (XBOOTLDR): `7.0.0-48-generic`, its config, its vmlinuz (Canonical's
+   "stubble" device tree loader around an EFI zboot kernel) and the Ubuntu
+   source version (`7.0.0-48.48`);
 3. rebuilds the kernel (`scripts/build-ubuntu-kernel.sh`) in an
    `ubuntu:26.04` container: source package from Launchpad, checked against
    its `.dsc`, `kernel/drtm-patches-7.0`, the installed config with
