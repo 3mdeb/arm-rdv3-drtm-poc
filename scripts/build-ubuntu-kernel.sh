@@ -57,7 +57,7 @@ docker run --rm -v "$WORK:/work" ${PATCHES:+-v "$PATCHES:/patches:ro"} \
 	# The toolchain of the config
 	pkgs="gcc-aarch64-linux-gnu gcc libc6-dev make bc bison flex libssl-dev
 	      libelf-dev libdw-dev dwarves python3 rsync kmod cpio xz-utils zstd
-	      curl ca-certificates openssl patch"
+	      curl ca-certificates openssl patch gawk"
 	if [ "$(cfg RUST)" = y ]; then
 		rv=$(cfg RUSTC_VERSION_TEXT | sed -n "s/^rustc \\([0-9]*\\.[0-9]*\\)\\..*/\\1/p")
 		pkgs="$pkgs rustc-$rv rust-$rv-src bindgen libclang-dev"
