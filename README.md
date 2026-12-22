@@ -508,6 +508,15 @@ memory Hafnium knows as normal world memory (tf-a 0035); otherwise
   `/dev/tpmrm0`;
   `/sys/class/tpm/tpm0/pcr-sha384/0` holds the firmware measurements.
 
+Built and verified on the FVP with the Ubuntu 26.04 image (Linux 7.0, FF-A
+v1.2): BL31 measures `FTPM_EK` and `FTPM_AK` into the RSE and resets and
+extends PCR 17-22 at locality 4 for the DRTM launch, and Linux binds
+`tpm_crb` over FF-A (`ffa-crb arm-ffa-2: ABI version 1.0`) and uses
+`/dev/tpm0` and `/dev/tpmrm0`. Linux 7.0 needs tf-a 0036 (the SPMC is FF-A
+v1.2, so the SPMD passes the partition descriptors in x8-x17) and
+trusted-services 0012 (`tpm_crb` sends the start request for goIdle and
+cmdReady too).
+
 ---
 
 # DRTM (TF-A BL31)
@@ -865,12 +874,13 @@ Open points:
   build (`--ref-pcr`, `--ref-component`) are not generated yet;
 * all roots are test keys: EK CA, the RSE dummy GUK (so the CPAK), TCI
   mode;
-* TPM SP: not yet built or run on the FVP. The SPMD logical
-  partition's direct requests to the SP run with Normal world interrupts
-  left to the SPMC (`ns-interrupts-action` of the SP manifest), the CRB
-  copies in Trusted Services use `memcpy` on device memory, and the entropy
-  handoff assumes the FVP has FEAT_RNG (else the RSE random number service,
-  else a weak counter-based seed, logged).
+* TPM SP: built and verified on the FVP (see [Test](#test)). The SPMD
+  logical partition's direct requests to the SP run with Normal world
+  interrupts left to the SPMC (`ns-interrupts-action` of the SP manifest),
+  and the CRB copies in Trusted Services use `memcpy` on device memory. The
+  entropy handoff takes RNDR (FEAT_RNG, which the FVP has: `TPM SP: handoff
+  with entropy from RNDR and the EPS`), else the RSE random number service,
+  else a weak counter-based seed, logged.
 
 ---
 
@@ -968,8 +978,9 @@ An Ubuntu kernel package update replaces `/boot/vmlinuz-<release>`.
   `PARTITION_INFO_GET_REGS` check is not needed, but keeps the driver right
   for a v1.1 firmware.
 
-The changed files were compiled with the Ubuntu config; the vmlinux link
-(linker script) and the runtime were not tested yet.
+Built with the Ubuntu config and verified on the FVP: the DRTM launch
+(`DRTM: launch completed`), the DRTM event log in securityfs, the FIRME
+driver and the TPM over FF-A v1.2.
 
 # Kernel DRTM (NVIDIA arm64_drtm series, backported to Debian 6.12)
 
